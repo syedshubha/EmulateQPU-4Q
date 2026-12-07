@@ -338,7 +338,7 @@ def _phase_fix(V, comp_rows):
     return V
 
 
-def _davidson_state(H, diag, b, tol=1e-11, max_basis=48, keep=8, max_iter=4000):
+def _davidson_state(H, diag, b, tol=1e-13, max_basis=48, keep=8, max_iter=4000):
     """Interior eigenvector adiabatically connected to bare row b (overlap-tracking Davidson).
 
     Search space starts at e_b; corrections are diagonal-preconditioned residuals
@@ -356,7 +356,8 @@ def _davidson_state(H, diag, b, tol=1e-11, max_basis=48, keep=8, max_iter=4000):
         k = int(np.argmax((V[b, :m]@Y)**2))
         theta = w[k]; y = Y[:, k]; x = V[:, :m]@y; Hx = HV[:, :m]@y
         r = Hx-theta*x; nr = np.linalg.norm(r)
-        if nr < tol: return theta, x/np.linalg.norm(x), dict(iterations=it, residual=float(nr))
+        floor = 8*np.finfo(float).eps*abs(theta)
+        if nr < max(tol, floor): return theta, x/np.linalg.norm(x), dict(iterations=it, residual=float(nr))
         if m == max_basis:
             order = np.argsort(-(V[b, :m]@Y)**2)[:keep]
             Q = V[:, :m]@Y[:, order]; HQ = HV[:, :m]@Y[:, order]
@@ -375,11 +376,27 @@ def dressed_encoding(H, basis, comp_rows, method='auto', candidates=8):
     """Dressed idle eigenvectors with maximal overlap on bare computational tuples.
 
     Dense: one global assignment over every eigenvector, as in the two-qubit kernel.
+    Large auto: certify a Davidson assignment by row-wise majority overlap.
     Sparse: shift-invert candidates near each bare energy inside its exact parity
     block, followed by one global assignment over the union of candidates.
     """
     D = H.shape[0]; n = len(comp_rows)
-    if method == 'auto': method = 'dense' if D <= DENSE_ENCODING_LIMIT else 'sparse'
+    if method == 'auto':
+        if D <= DENSE_ENCODING_LIMIT:
+            method = 'dense'
+        else:
+            try:
+                V, energies, info = dressed_encoding(H, basis, comp_rows, 'davidson')
+            except (ValueError, RuntimeError):
+                pass  # A near-degenerate or strongly hybridized row needs the global assignment.
+            else:
+                majority = np.abs(V[comp_rows, np.arange(n)])**2 > .5
+                gram_error = np.max(np.abs(V.conj().T@V-np.eye(n)))
+                if np.all(majority) and gram_error <= 1e-9:
+                    # An eigenvector with over half of a bare row's weight
+                    # beats every other eigenvector for that row individually.
+                    return V, energies, {**info, 'majority_overlap_assignment': True}
+            method = 'sparse'
     if method == 'davidson':
         diag = H.diagonal().astype(float); vecs, vals, its = [], [], []
         for b in comp_rows:

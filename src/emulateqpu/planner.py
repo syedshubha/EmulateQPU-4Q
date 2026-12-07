@@ -141,14 +141,17 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
         operations=r['program']['operations'] if 'program' in r else [{'op':'evolve','schedule':r['schedule']}]
         if r.get('measurement') is not None: operations=[*operations,{'op':'measure',**r['measurement']}]
         readout = r.get('program', {}).get('readout_memory')
+        coherent_readout = False
         photon_dimension = 1
         if readout is not None:
-            from ._engine.readout_memory import MAX_JOINT_DIMENSION
+            from ._engine.readout_memory import COHERENT_DRESSED, MAX_JOINT_DIMENSION
 
-            photon_dimension = math.prod(pole['levels'] for pole in readout['poles'])
-            joint_dimension = D*photon_dimension
-            if joint_dimension > MAX_JOINT_DIMENSION:
-                raise ValueError(f'Joint circuit and readout basis dimension {joint_dimension} exceeds {MAX_JOINT_DIMENSION}')
+            coherent_readout = readout.get('representation') == COHERENT_DRESSED
+            if not coherent_readout:
+                photon_dimension = math.prod(pole['levels'] for pole in readout['poles'])
+                joint_dimension = D*photon_dimension
+                if joint_dimension > MAX_JOINT_DIMENSION:
+                    raise ValueError(f'Joint circuit and readout basis dimension {joint_dimension} exceeds {MAX_JOINT_DIMENSION}')
             counts['cavity'] = len(readout['poles'])
         branches=1; qnd_response_workspace=0
         for op in operations:
@@ -212,7 +215,14 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
         factor_bytes=16*D*maximum_factors+16*maximum_factors**2
         branch_state=branches*max(factor_bytes*4,state*4)
         readout_workspace=0
-        if readout is not None:
+        if coherent_readout:
+            coherent_payload=16*(enc_columns**2 + enc_columns*counts['cavity'])
+            coherent_factors=maximum_factors*enc_columns
+            coherent_branch=16*(D*coherent_factors + coherent_factors**2)
+            # Materialization holds the temporary Kraus blocks and stacked
+            # branch together. Checkpoints carry only the base plus kernel.
+            readout_workspace=32*coherent_payload+3*branches*coherent_branch
+        elif readout is not None:
             density_bytes=16*joint_dimension**2
             branch_state=max(branch_state, branches*4*density_bytes)
             readout_workspace=32*density_bytes
@@ -220,16 +230,22 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
         can_idle = (any(op.get('op') == 'wait' or op.get('condition') is not None for op in operations)
                     or any(s is None or not (s.get('drives') or s.get('flux')) for s in schedules)
                     or (noise is None and any(_has_long_idle_edge(s, c) for s in schedules)))
-        from ._engine.noise import DENSE_NOISY_IDLE_LIMIT
+        from ._engine.evolve import LOW_ENERGY_IDLE_RANK
+        from ._engine.noise import DENSE_NOISY_IDLE_LIMIT, LOW_ENERGY_NOISY_IDLE_RANK
 
         idle_spectral = 0
         idle_sparse = 0
-        if can_idle and readout is None:
+        if can_idle and (readout is None or coherent_readout):
             if noise is None and D <= DENSE_ENCODING_LIMIT:
                 idle_spectral = 32*D*D
             elif noise is not None and D <= DENSE_NOISY_IDLE_LIMIT:
                 idle_spectral = 56*D*D
             else:
+                # Include the cached Ritz vectors, Lanczos/Arnoldi basis,
+                # residual products and factorization scratch in the peak.
+                bytes_per_value, rank = ((8, LOW_ENERGY_IDLE_RANK) if noise is None
+                                         else (16, LOW_ENERGY_NOISY_IDLE_RANK))
+                idle_spectral = 6*bytes_per_value*D*min(rank, D)
                 # The sparse idle sampler buffers at most nine times at once.
                 idle_sparse = 16*D*columns*min(9, r['solver']['samples'])
         solver_history = 16*D*maximum_factors*branches*r['solver']['samples']
@@ -239,7 +255,7 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
             flux_terms = sum(2*dims[labels.index(label)]**2 for label in noise.get('flux_noise_Phi0_sqrt_ns', {}))
             noisy_operators = 32*D*(1+lifetime_terms+flux_terms)
         line_operators = 0
-        if readout is None:
+        if readout is None or coherent_readout:
             n_lines = max((len({pulse['line'] for pulse in s.get('drives', ()) if 'line' in pulse})
                            for s in schedules if s is not None), default=0)
             line_operators = 16*D*(sum(dims)+1)*n_lines
@@ -254,6 +270,8 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
         # this remains an estimate, not a filesystem quota guarantee.
         metadata_allowance=(checkpoint_count+3)*request_json_bytes+checkpoint_count*65536
         output=16*D*columns*r['solver']['samples']+branch_state+model_export+checkpoint_payload+metadata_allowance
+        if coherent_readout:
+            output+=branches*coherent_branch+(checkpoint_count+1)*coherent_payload
         peak=128*1024**2+operator+encoding+state+workspace+output
         estimates={'state_block_bytes':state,'encoding_bytes':encoding,'operators_bytes':operator,
                    'solver_workspace_bytes':workspace,'qnd_response_workspace_bytes':qnd_response_workspace,'output_bytes':output,
@@ -265,11 +283,13 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
                    'propagated_samples_workspace_bytes':solver_history,
                    'compiled_drive_operator_bytes':line_operators,
                    'trajectory_replicates':trajectories,'bath_operators_bytes':noisy_operators,'saved_samples':r['solver']['samples']}
-        if readout is not None:
+        if coherent_readout:
+            estimates.update(readout_dressed_states=enc_columns, readout_workspace_bytes=readout_workspace)
+        elif readout is not None:
             estimates.update(readout_joint_dimension=joint_dimension, readout_photon_dimension=photon_dimension,
                              readout_workspace_bytes=readout_workspace)
         if output>r['resources'].get('max_output_mb',1024)*1024**2: raise ValueError('Output estimate exceeds budget')
-        carrier_work = _carrier_work(operations, local_caps=noise is None and readout is None)
+        carrier_work = _carrier_work(operations, local_caps=noise is None and (readout is None or coherent_readout))
     per=int(peak);aggregate=workers*per
     if per>budget: raise ValueError(f'Preallocation rejection: estimated {per} bytes exceeds {budget} byte worker budget')
     if aggregate_limit is not None and aggregate > aggregate_limit:

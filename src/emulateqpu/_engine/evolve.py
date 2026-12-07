@@ -46,6 +46,7 @@ FLUX_SHAPES = ('raised_cosine', 'sampled')
 MAX_SAMPLES = 20000
 CARRIER_STEPS_PER_CYCLE = 16
 MIN_IDLE_EDGE_NS = 5.
+LOW_ENERGY_IDLE_RANK = 128  # per parity block
 VOLTAGE_TO_GHZ_PER_UV = 2 * elementary_charge / h * 1e-15
 
 
@@ -476,6 +477,67 @@ def _idle_states(model, V, times, states):
             states[i, rows] = _real_spmm(vectors, np.exp(-2j*np.pi*t*energies)[:, None]*weights)
 
 
+def _low_energy_blocks(model):
+    """Cache a sparse Rayleigh-Ritz basis for each parity of the idle Hamiltonian."""
+    from scipy.sparse.linalg import ArpackError, ArpackNoConvergence, eigsh
+
+    blocks = getattr(model, '_low_energy_idle_blocks', None)
+    if blocks is not None:
+        return blocks
+    blocks = []
+    for parity in (0, 1):
+        rows = np.flatnonzero(model.basis.parity == parity)
+        rank = min(LOW_ENERGY_IDLE_RANK, len(rows)-2)
+        if rank < 1:
+            continue
+        block = model.H[rows][:, rows]
+        seed = np.random.default_rng(parity).standard_normal(len(rows))
+        try:
+            energies, vectors = eigsh(block, k=rank, which='SA', tol=2e-15, v0=seed)
+        except ArpackNoConvergence as error:
+            energies, vectors = error.eigenvalues, error.eigenvectors
+        except ArpackError:
+            continue
+        if len(energies):
+            residuals = np.linalg.norm(block@vectors-vectors*energies, axis=0)
+            blocks.append((rows, energies, vectors, residuals))
+    model._low_energy_idle_blocks = blocks
+    return blocks
+
+
+def _propagate_low_energy_columns(model, V, times, states, pending, budget, dressed):
+    """Propagate only columns that pass a finite-time full-space error bound."""
+    tail = V[:, pending].copy()
+    error = np.zeros(len(pending))
+    if dressed is not None:
+        # Preserve the high-energy dressed labels even when a perturbation
+        # lies in the separate low-energy sector. Bound both expansions.
+        modes, energies, dressed_residuals = dressed
+        dressed_weights = modes.conj().T@tail
+        tail -= modes@dressed_weights
+        error += dressed_residuals@abs(dressed_weights)
+    pieces = []
+    for rows, low_energies, vectors, residuals in _low_energy_blocks(model):
+        weights = _real_spmm(vectors.T, tail[rows])
+        tail[rows] -= _real_spmm(vectors, weights)
+        error += residuals@abs(weights)
+        pieces.append((rows, low_energies, vectors, weights))
+    # The full evolution is unitary. Duhamel gives the unrepresented
+    # initial norm plus the integrated residual of the proposed solution.
+    error = np.linalg.norm(tail, axis=0)+2*np.pi*times[-1]*error
+    within = error <= budget[pending]
+    selected = pending[within]
+    if len(selected):
+        for time_index, time_ns in enumerate(times[1:], start=1):
+            target = states[time_index]
+            if dressed is not None:
+                target[:, selected] = modes@(np.exp(-2j*np.pi*time_ns*energies)[:, None]*dressed_weights[:, within])
+            for rows, low_energies, vectors, weights in pieces:
+                phase = np.exp(-2j*np.pi*time_ns*low_energies)[:, None]
+                target[np.ix_(rows, selected)] += _real_spmm(vectors, phase*weights[:, within])
+    return pending[~within]
+
+
 def _sparse_idle_states(model, V, times, states, rtol, atol):
     """Use the actual H for large-basis idle action and certify any shortcut."""
     from scipy.sparse.linalg import expm_multiply
@@ -485,12 +547,14 @@ def _sparse_idle_states(model, V, times, states, rtol, atol):
     budget = rtol*np.linalg.norm(V, axis=0)+np.sqrt(V.shape[0])*atol
     pending = np.flatnonzero(np.any(V != 0., axis=0))
     phase_scale = -2j*np.pi
+    dressed = None
     if len(pending) and model.analysis.get('encoding_kind', 'dressed') == 'dressed':
         modes = model.encoding
         energies = model.encoded_energies
         weights = modes.conj().T@V[:, pending]
         off_span = np.linalg.norm(V[:, pending]-modes@weights, axis=0)
         residual = np.linalg.norm(H@modes-modes*energies, axis=0)
+        dressed = modes, energies, residual
         # By Duhamel's formula the state error is bounded by the initial
         # off-span norm plus the duration times the reconstructed residual.
         error = off_span+2*np.pi*times[-1]*(residual@abs(weights))
@@ -504,13 +568,13 @@ def _sparse_idle_states(model, V, times, states, rtol, atol):
     if len(pending):
         initial = V[:, pending]
         action = H@initial
-        energies = np.sum((initial.conj()*action).real, axis=0)/np.sum(abs(initial)**2, axis=0)
-        residual = 2*np.pi*times[-1]*np.linalg.norm(action-initial*energies, axis=0)
+        rayleigh_energies = np.sum((initial.conj()*action).real, axis=0)/np.sum(abs(initial)**2, axis=0)
+        residual = 2*np.pi*times[-1]*np.linalg.norm(action-initial*rayleigh_energies, axis=0)
         within = residual <= budget[pending]
         certified = pending[within]
         if len(certified):
             for i, t in enumerate(times[1:], start=1):
-                states[i][:, certified] = initial[:, within]*np.exp(phase_scale*t*energies[within])
+                states[i][:, certified] = initial[:, within]*np.exp(phase_scale*t*rayleigh_energies[within])
             pending = pending[~within]
     if not len(pending):
         return 'residual-certified sparse spectral idle evolution'
@@ -519,6 +583,10 @@ def _sparse_idle_states(model, V, times, states, rtol, atol):
         for i, t in enumerate(times[1:], start=1):
             states[i][:, pending] = np.exp(phase_scale*t*H.diagonal())[:, None]*V[:, pending]
         return 'sparse diagonal idle evolution'
+    if times[-1] >= MIN_IDLE_EDGE_NS or hasattr(model, '_low_energy_idle_blocks'):
+        pending = _propagate_low_energy_columns(model, V, times, states, pending, budget, dressed)
+        if not len(pending):
+            return 'residual-certified low-energy spectral idle evolution'
     for parity in (0, 1):
         rows = np.flatnonzero(model.basis.parity == parity)
         columns = pending[np.any(V[rows][:, pending] != 0., axis=0)]
@@ -608,7 +676,7 @@ def propagate_states(model, schedule, V, *, rtol=1e-10, atol=1e-12, samples=2, k
             raise ValueError('Quantum trajectories need a supplied RNG and complete labelled input blocks')
         if not flux and not s['drives']:
             norm_err, jumps, active, engine = evolve_idle_trajectories(
-                bath, V, Y, times, model.H, model.basis.parity, idle_flux, columns=columns, rng=rng)
+                bath, V, Y, times, model.H, model.basis.parity, idle_flux, columns=columns, rng=rng, rtol=rtol, atol=atol)
         else:
             nfev, norm_err, jumps, active = evolve_trajectories(bath, V, Y, times, edges, active_controls, model.H, C,
                 microwave_operators, columns=columns, rng=rng, rtol=rtol, atol=atol, max_step=max_step)

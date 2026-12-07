@@ -96,8 +96,11 @@ def _save_checkpoint(out,state,request_id):
     cp=out/'checkpoints';cp.mkdir(exist_ok=True)
     name='stage-%04d'%state['next_stage'];payload=cp/(name+'.npz');record=cp/(name+'.json')
     if payload.exists() or record.exists(): raise ValueError('Checkpoint would overwrite existing evidence')
-    meta,arrays=_encode_branches(state['branches']);_npz_atomic(payload,arrays)
-    data={k:v for k,v in state.items() if k!='branches'}
+    meta,arrays=_encode_branches(state['branches'])
+    if 'coherent_readout_state' in state:
+        arrays.update({f'coherent_{k}': v for k,v in state['coherent_readout_state'].items()})
+    _npz_atomic(payload,arrays)
+    data={k:v for k,v in state.items() if k not in ('branches','coherent_readout_state')}
     data.update(branch_metadata=meta,request_sha256=request_id,source_identity=source_identity(),
                 payload=payload.name,payload_sha256=file_hash(payload))
     atomic_json(record,data);atomic_json(out/'checkpoint.json',{'record':record.relative_to(out).as_posix(),
@@ -115,7 +118,10 @@ def _load_checkpoint(run,request_id):
         raise ValueError('Checkpoint source, dependency or input identity changed')
     payload=p.parent/cp['payload']
     if payload.is_symlink() or payload.resolve().parent!=p.resolve().parent or file_hash(payload)!=cp['payload_sha256']: raise ValueError('Checkpoint payload integrity mismatch')
-    with np.load(payload,allow_pickle=False) as a: cp['branches']=_decode_branches(cp.pop('branch_metadata'),a)
+    with np.load(payload,allow_pickle=False) as a:
+        cp['branches']=_decode_branches(cp.pop('branch_metadata'),a)
+        if 'coherent_readout_active' in cp:
+            cp['coherent_readout_state']={k:a[f'coherent_{k}'].copy() for k in ('amplitudes','log_kernel')}
     return cp
 
 
@@ -291,6 +297,19 @@ def _run_request(request, output, *, resume_from=None, stop_after_stages=None, d
         if r.get('noise') is not None:
             public['noise'] = {'model': 'deterministic_local_markov', 'modes': r['noise'].get('modes', {}),
                                'flux_noise_Phi0_sqrt_ns': r['noise'].get('flux_noise_Phi0_sqrt_ns', {})}
+    elif 'coherent_readout_state' in result:
+        payload = 'readout_states.npz'
+        _npz_atomic(out/payload, result['coherent_readout_state'])
+        public['payload_sha256'][payload] = file_hash(out/payload)
+        public['readout'] = {'state_payload': payload, 'basis': result['readout_basis'],
+                             'branch_photons': result['readout_photons'],
+                             'branch_input_photons': result['readout_input_photons'],
+                             'input_labels': r['initial']['labels']}
+        spec = r['program']['readout_memory']
+        if 'reference' in spec:
+            public['readout']['reference'] = spec['reference']
+        public['backend'] = 'chain-scipy-coherent-dressed-readout'
+        public['approximations'][-1] = 'Persistent linear resonator fields with dressed-diagonal dispersive shifts and independent Markov loss'
     elif r.get('noise') is not None:
         public['noise']={**r['noise'],'trajectories':r['noise'].get('trajectories',1),'seed':r.get('seed',0)}
         public['approximations'].append('Stochastic local Markov baths; channel trace preservation holds in the ensemble')

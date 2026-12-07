@@ -231,9 +231,14 @@ def validate_request(request):
         if set(p)-{'schema','operations','feedback_latency_ns','max_branches','compress_tol','prune_probability',
                    'regions','solver','purpose','readout_memory'}: raise ValueError('Unknown program field')
         if persistent:
-            if len(initial['labels']) != 1 or r.get('metrics'):
-                raise ValueError('Persistent readout needs one selected input state per request')
+            from emulateqpu._engine.readout_memory import COHERENT_DRESSED
+
             validate_readout_memory_program(c, dims, p)
+            if p['readout_memory'].get('representation') == COHERENT_DRESSED:
+                if enc['kind'] != 'dressed' or r.get('noise') is not None:
+                    raise ValueError('Coherent dressed readout requires a dressed encoding without circuit noise')
+            elif len(initial['labels']) != 1 or r.get('metrics'):
+                raise ValueError('Persistent readout needs one selected input state per request')
         if 'solver' in p and p['solver']!={k:r['solver'][k] for k in ('rtol','atol','samples')}: raise ValueError('Declare one authoritative solver in request.solver')
         if 'max_branches' in p and p['max_branches']!=r['resources'].get('max_branches',64): raise ValueError('Program and resource branch limits must agree')
         known_keys=set();prior_branching=False

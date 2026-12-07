@@ -29,12 +29,22 @@ from .model import _real, digest, squid_EJ_GHz
 MAX_JOINT_DIMENSION = 256
 MAX_POLES = 4
 MAX_POLE_LEVELS = 32
+COHERENT_DRESSED = 'coherent_dressed'
 
 
 def validate_config(cell, dimensions, spec):
     """Normalize a readout-memory specification without allocating a circuit."""
-    if not isinstance(spec, dict) or set(spec) - {'poles', 'transitions', 'reference'}:
+    if not isinstance(spec, dict) or set(spec) - {'poles', 'transitions', 'reference', 'representation',
+                                                  'projection_amplitude_tolerance'}:
         raise ValueError('Readout memory requires poles and optional transition and reference records')
+    representation = spec.get('representation', 'fock_density')
+    if representation not in ('fock_density', COHERENT_DRESSED):
+        raise ValueError('Unknown persistent readout representation')
+    coherent = representation == COHERENT_DRESSED
+    if coherent and spec.get('transitions', []):
+        raise ValueError('Coherent dressed readout does not support measurement-induced transitions')
+    if not coherent and 'projection_amplitude_tolerance' in spec:
+        raise ValueError('Projection amplitude tolerance requires coherent dressed readout')
     poles = spec.get('poles')
     if not isinstance(poles, list) or not 1 <= len(poles) <= MAX_POLES:
         raise ValueError('Readout memory supports one to four explicit resonator poles')
@@ -53,7 +63,9 @@ def validate_config(cell, dimensions, spec):
         if not isinstance(name, str) or not name or name in pole_levels:
             raise ValueError('Readout poles require unique nonempty names')
         levels = pole.get('levels')
-        if type(levels) is not int or not 2 <= levels <= MAX_POLE_LEVELS:
+        if coherent and 'levels' in pole:
+            raise ValueError('Coherent dressed readout poles do not have Fock levels')
+        if not coherent and (type(levels) is not int or not 2 <= levels <= MAX_POLE_LEVELS):
             raise ValueError(f'Readout poles require 2 to {MAX_POLE_LEVELS} retained Fock levels')
         kappa = _real(pole.get('energy_decay_per_ns'), name + ' energy decay', 0., 10.)
         shifts = pole.get('dispersive_shifts_MHz', {})
@@ -67,17 +79,22 @@ def validate_config(cell, dimensions, spec):
             'frequency_GHz': _real(pole.get('frequency_GHz'), name + ' frequency', 1., 20.),
             'energy_decay_per_ns': kappa,
             'input_decay_per_ns': _real(pole.get('input_decay_per_ns', kappa), name + ' input decay', 0., kappa),
-            'levels': levels,
             'dispersive_shifts_MHz': {q: [_real(v, q + ' level shift', -1000., 1000.) for v in values]
                                        for q, values in shifts.items()},
         })
-        pole_levels[name] = levels
+        pole_levels[name] = levels if not coherent else 1
+        if not coherent:
+            normalized[-1]['levels'] = levels
     if prod(pole_levels.values()) > MAX_JOINT_DIMENSION:
         raise ValueError('Retained resonator basis alone exceeds the joint readout-memory dimension limit')
 
     from .readout_transitions import parse_transitions
 
-    result = {'poles': normalized, 'transitions': parse_transitions(spec.get('transitions', []), qubit_dims, pole_levels)}
+    result = {'poles': normalized, 'representation': representation,
+              'transitions': parse_transitions(spec.get('transitions', []), qubit_dims, pole_levels)}
+    if coherent:
+        result['projection_amplitude_tolerance'] = _real(spec.get('projection_amplitude_tolerance', 1e-8),
+                                                        'Projection amplitude tolerance', 1e-12, .01)
     if 'reference' in spec:
         if not isinstance(spec['reference'], dict):
             raise ValueError('Readout reference provenance must be an object')
@@ -355,5 +372,12 @@ class ReadoutMemory:
 
 
 def build_readout_memory(model, spec, noise=None):
-    """Build the finite joint circuit-resonator master-equation model."""
-    return ReadoutMemory(model, validate_config(model.cell, model.basis.dims, spec), noise)
+    """Build the requested circuit-resonator representation."""
+    config = validate_config(model.cell, model.basis.dims, spec)
+    if config['representation'] == COHERENT_DRESSED:
+        from .coherent_readout import CoherentReadout
+
+        if noise is not None:
+            raise ValueError('Coherent dressed readout does not support circuit noise')
+        return CoherentReadout(model, config)
+    return ReadoutMemory(model, config, noise)

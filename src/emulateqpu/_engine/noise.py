@@ -7,10 +7,10 @@ from warnings import catch_warnings, simplefilter
 
 import numpy as np
 from scipy.integrate import DOP853
-from scipy.linalg import LinAlgWarning, eig, eigh, get_lapack_funcs, lu_factor, lu_solve
+from scipy.linalg import LinAlgWarning, cho_factor, cho_solve, eig, eigh, eigvalsh, get_lapack_funcs, lu_factor, lu_solve
 from scipy.optimize import brentq
 from scipy.sparse import csr_matrix, diags, eye
-from scipy.sparse.linalg import expm_multiply
+from scipy.sparse.linalg import ArpackError, ArpackNoConvergence, eigs, expm_multiply
 
 from .model import _real
 from .propagate import _real_spmm
@@ -18,6 +18,8 @@ from .propagate import _real_spmm
 NOISE_MODEL = 'local_markov_trajectories'
 DENSE_NOISY_IDLE_LIMIT = 2400
 DENSE_NOISY_IDLE_BLOCK_LIMIT = 1200
+LOW_ENERGY_NOISY_IDLE_RANK = 64  # per parity block
+MIN_NOISY_SPECTRAL_DURATION_NS = 5.
 
 
 def validate_noise(cell, spec):
@@ -262,6 +264,7 @@ class _IdleBlock:
     spectrum: np.ndarray | None
     vectors: np.ndarray | None = None
     factor: tuple | None = None
+    low_energy: tuple | bool | None = None
 
     @classmethod
     def build(cls, rows, generator):
@@ -317,6 +320,52 @@ class _IdleBlock:
 
         return evaluate
 
+    def prepare_certified(self, state, duration, rtol, atol):
+        """Prepare a bounded no-jump action in the lowest complex-energy modes."""
+        if self.spectrum is not None or duration < MIN_NOISY_SPECTRAL_DURATION_NS:
+            return None
+        if self.low_energy is None:
+            self.low_energy = self._find_low_energy()
+        if self.low_energy is False:
+            return None
+        spectrum, vectors, factor, residuals = self.low_energy
+        coefficients = cho_solve(factor, vectors.conj().T@state, check_finite=False)
+        deviation = np.linalg.norm(state-vectors@coefficients)
+        growth = np.exp(duration*max(0., float(spectrum.real.max())))
+        defect = duration*growth*np.linalg.norm(residuals@abs(coefficients))
+        # The exact no-jump generator is dissipative, so its propagator is
+        # contractive. Bound the approximation by Duhamel's formula.
+        error = deviation+defect
+        if not error <= rtol*np.linalg.norm(state)+np.sqrt(state.size)*atol:
+            return None
+
+        def evaluate(time):
+            phases = np.exp(time*(spectrum+1j*self.center))[:, None]
+            return vectors@(phases*coefficients)
+
+        return evaluate, error
+
+    def _find_low_energy(self):
+        rank = min(LOW_ENERGY_NOISY_IDLE_RANK, len(self.rows)-2)
+        if rank < 1:
+            return False
+        seed = np.random.default_rng(512+int(self.rows[0])).standard_normal(len(self.rows))
+        try:
+            energies, vectors = eigs(1j*self.generator, k=rank, which='SR', tol=2e-15, v0=seed)
+        except ArpackNoConvergence as error:
+            energies, vectors = error.eigenvalues, error.eigenvectors
+        except ArpackError:
+            return False
+        if not len(energies):
+            return False
+        spectrum = -1j*energies
+        gram = vectors.conj().T@vectors
+        if eigvalsh(gram, subset_by_index=(0, 0))[0] < 1e-6:
+            return False  # An ill-conditioned right basis cannot certify a stable expansion.
+        factor = cho_factor(gram, check_finite=False)
+        residuals = np.linalg.norm(self.generator@vectors-vectors*spectrum, axis=0)
+        return spectrum, vectors, factor, residuals
+
 
 def _idle_blocks(bath, H, parity, flux):
     signature = tuple(sorted(flux.items()))
@@ -339,10 +388,24 @@ def _idle_blocks(bath, H, parity, flux):
 class _IdleSegment:
     """One fixed-generator survival segment, reusable for identical trajectories."""
 
-    def __init__(self, blocks, state):
+    def __init__(self, blocks, state, duration=0., rtol=0., atol=0.):
         self.state = state
-        self.parts = [(block.rows, block.prepare(local)) for block in blocks
-                      if np.any(local := state[block.rows])]
+        self.parts = []
+        errors = []
+        self.reduced = False
+        for block in blocks:
+            local = state[block.rows]
+            if not np.any(local):
+                continue
+            certified = block.prepare_certified(local, duration, rtol, atol)
+            if certified is None:
+                action = block.prepare(local)
+            else:
+                action, error = certified
+                errors.append(error)
+                self.reduced = True
+            self.parts.append((block.rows, action))
+        self.error = np.linalg.norm(errors)
         self.endpoint = None
 
     def evaluate(self, duration):
@@ -359,7 +422,7 @@ class _IdleSegment:
         return self.endpoint
 
 
-def evolve_idle_trajectories(bath, V, Y, times, H, parity, flux, *, columns, rng):
+def evolve_idle_trajectories(bath, V, Y, times, H, parity, flux, *, columns, rng, rtol, atol):
     """Sample MCWF events from the survival norm of a fixed generator.
 
     A survival threshold and normalized output state belong to each joint
@@ -370,6 +433,7 @@ def evolve_idle_trajectories(bath, V, Y, times, H, parity, flux, *, columns, rng
     counts = {channel.name: 0 for channel in bath.channels}
     trace_error = 0.
     active = 0
+    used_reduction = False
     Y[0] = V
     latest_input = latest_segment = None
     for start in range(0, V.shape[1], columns):
@@ -381,7 +445,7 @@ def evolve_idle_trajectories(bath, V, Y, times, H, parity, flux, *, columns, rng
         active += 1
         if latest_input is None or not np.array_equal(initial, latest_input):
             latest_input = initial
-            latest_segment = _IdleSegment(blocks, initial/np.sqrt(mass))
+            latest_segment = _IdleSegment(blocks, initial/np.sqrt(mass), times[-1], rtol, atol)
         segment = latest_segment
         clock = 0.
         sample = 1
@@ -389,6 +453,15 @@ def evolve_idle_trajectories(bath, V, Y, times, H, parity, flux, *, columns, rng
         while sample < len(times):
             duration = times[-1]-clock
             final = segment.final(duration)
+            if segment.reduced:
+                lower_norm = max(0., np.linalg.norm(final)-segment.error)
+                target_error = rtol+np.sqrt(final.size)*atol
+                # A certified no-event interval needs no root. A possible
+                # jump or large post-normalization error uses the full space.
+                if lower_norm**2 <= threshold or 2*segment.error > lower_norm*target_error:
+                    segment = _IdleSegment(blocks, segment.state)
+                    final = segment.final(duration)
+            used_reduction |= segment.reduced
             if _norm_squared(final) <= threshold:
                 offset = brentq(lambda t: _norm_squared(segment.evaluate(t))-threshold,
                                 0., duration, xtol=4.*np.finfo(float).eps)
@@ -406,8 +479,11 @@ def evolve_idle_trajectories(bath, V, Y, times, H, parity, flux, *, columns, rng
                 break
             jumped, name = _draw_collapse(bath.channels, segment.evaluate(offset), flux, rng)
             counts[name] += 1
-            segment = _IdleSegment(blocks, jumped)
             clock = end
+            segment = _IdleSegment(blocks, jumped, times[-1]-clock, rtol, atol)
             threshold = rng.random()
-    methods = 'sparse exponential fallback' if any(block.spectrum is None for block in blocks) else 'cached spectrum'
+    if used_reduction:
+        methods = 'residual-certified low-energy modes with full-space fallback'
+    else:
+        methods = 'sparse exponential fallback' if any(block.spectrum is None for block in blocks) else 'cached spectrum'
     return trace_error, counts, active, 'fixed-generator quantum-jump trajectories ('+methods+')'

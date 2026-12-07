@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
-from scipy.linalg import expm
+from scipy.linalg import eig, eigh, expm
 from scipy.sparse import csr_matrix
 from threadpoolctl import threadpool_limits
 
@@ -37,6 +37,53 @@ class IdleAccelerationTests(unittest.TestCase):
             expected = Q@(np.exp(-2j*np.pi*t*self.model.encoded_energies)[:, None]*weights)
             np.testing.assert_allclose(sample, expected, atol=2e-12)
 
+    def test_large_auto_encoding_certifies_the_davidson_assignment(self):
+        with threadpool_limits(1), patch('emulateqpu._engine.model.DENSE_ENCODING_LIMIT', 2):
+            model = build_model(linear_chain_cell(2), (3, 3, 3))
+        self.assertTrue(model.analysis['encoding']['majority_overlap_assignment'])
+        np.testing.assert_allclose(model.encoded_energies, self.model.encoded_energies, atol=3e-13)
+        np.testing.assert_allclose(model.encoding, self.model.encoding, atol=3e-12)
+
+    def test_low_energy_idle_carries_perturbations_and_preserves_the_exact_fallback(self):
+        model = build_model(linear_chain_cell(2), (3, 3, 3))
+        H = model.H.toarray()
+        energies, vectors = eigh(H)
+        outside_dressed = np.linalg.norm(model.encoding.conj().T@vectors, axis=0) < .001
+        extra = vectors[:, outside_dressed]
+        initial = model.encoding[:, -1]+.001j*extra[:, 0]
+        generic = extra[:, -1]+.01j*extra[:, -2]
+        inputs = np.column_stack((initial, generic))
+        with threadpool_limits(1), patch('emulateqpu._engine.model.DENSE_ENCODING_LIMIT', 2), patch(
+                'emulateqpu._engine.evolve.LOW_ENERGY_IDLE_RANK', 3):
+            result = propagate_states(model, {'duration_ns': 10.}, initial[:, None])
+            self.assertIn('low-energy spectral idle', result['engine'])
+            cache = model._low_energy_idle_blocks
+            mixed = propagate_states(model, {'duration_ns': 10.}, inputs, samples=4, keep_states=True)
+            self.assertIs(cache, model._low_energy_idle_blocks)
+        self.assertIn('sparse exponential idle', mixed['engine'])
+        for t, state in zip(mixed['times_ns'], mixed['states'], strict=True):
+            expected = vectors@(np.exp(-2j*np.pi*t*energies)[:, None]*(vectors.T@inputs))
+            np.testing.assert_allclose(state, expected, atol=4e-12)
+
+    def test_fixed_noisy_idle_uses_only_a_certified_low_energy_subset(self):
+        rng = np.random.default_rng(80)
+        basis, _ = np.linalg.qr(rng.normal(size=(12, 12)))
+        H = (basis*np.arange(12))@basis.T
+        generator = -2j*np.pi*H-np.diag(np.linspace(.005, .015, len(H)))
+        energies, vectors = eig(generator)
+        order = np.argsort(-energies.imag)
+        low, high = vectors[:, order[:2]], vectors[:, order[-2:]]
+        initial = (low@np.array([1., .001j]))[:, None]
+        outside = (high@np.array([.03j, 1.]))[:, None]
+        with threadpool_limits(1), patch('emulateqpu._engine.noise.DENSE_NOISY_IDLE_LIMIT', 2), patch(
+                'emulateqpu._engine.noise.LOW_ENERGY_NOISY_IDLE_RANK', 3):
+            block = _IdleBlock.build(np.arange(len(H)), csr_matrix(generator))
+            action, error = block.prepare_certified(initial, 10., 1e-10, 1e-12)
+            self.assertIsNone(block.prepare_certified(outside, 10., 1e-10, 1e-12))
+        for t in (0., 5., 10.):
+            target = expm(t*generator)@initial
+            self.assertLessEqual(np.linalg.norm(action(t)-target), error+1e-13)
+
     def test_defective_idle_generator_uses_sparse_exponential(self):
         generator = np.array([[-1., -.5j], [-.5j, 0.]])
         block = _IdleBlock.build(np.arange(2), csr_matrix(generator))
@@ -69,6 +116,33 @@ class IdleAccelerationTests(unittest.TestCase):
         self.assertGreater(sum(counts.values()), 0)
         self.assertEqual(result['quantum_jumps'], counts)
         np.testing.assert_allclose(result['states'], reference, atol=2e-9)
+
+    def test_low_energy_noisy_idle_localizes_possible_jumps_in_full_space(self):
+        model = self.model
+        spec = {'model': 'local_markov_trajectories', 'modes': {'q0': {'T1_ns': .5}}}
+        bath = build_bath(model, spec)
+        rows = np.flatnonzero(model.basis.parity == 1)
+        generator = (-2j*np.pi*model.H-.5*bath.static_loss)[rows][:, rows].toarray()
+        eigenvalues, vectors = eig(generator)
+        low = np.argsort(-eigenvalues.imag)[:3]
+        decaying = low[np.argmin(eigenvalues[low].real)]
+        initial = np.zeros((model.basis.dimension, 1), complex)
+        initial[rows, 0] = vectors[:, decaying]
+        schedule = {'duration_ns': 7.}
+        with threadpool_limits(1):
+            expected = propagate_states(model, schedule, initial, bath=bath, rng=np.random.default_rng(91),
+                                        samples=8, keep_states=True)
+            with patch('emulateqpu._engine.noise.DENSE_NOISY_IDLE_LIMIT', 2), patch(
+                    'emulateqpu._engine.noise.LOW_ENERGY_NOISY_IDLE_RANK', 3):
+                prepared = build_bath(model, spec)
+                with patch.object(_IdleBlock, 'prepare_certified', autospec=True,
+                                  side_effect=_IdleBlock.prepare_certified) as certify:
+                    result = propagate_states(model, schedule, initial, bath=prepared, rng=np.random.default_rng(91),
+                                              samples=8, keep_states=True)
+                    self.assertTrue(any(args.args[2] == 0. for args in certify.call_args_list))
+        self.assertGreater(sum(expected['quantum_jumps'].values()), 0)
+        self.assertEqual(expected['quantum_jumps'], result['quantum_jumps'])
+        np.testing.assert_allclose(result['states'], expected['states'], atol=1e-10)
 
     def test_compiled_drive_line_and_quiet_tail_match_split_mode_controls(self):
         cell = linear_chain_cell(2)

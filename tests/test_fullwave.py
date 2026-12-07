@@ -324,6 +324,33 @@ class FullwaveTests(unittest.TestCase):
         self.assertGreater(sum(evolution["measurement_transition_events"].values()), 0.)
         self.assertTrue(evolution["cap_excluded_transition_exposure"])
 
+    def test_extraction_cli_builds_coherent_shared_tone_program(self):
+        from emulateqpu.api import run_request
+
+        self.design, _ = design.four_qubit_design(readout_topology="shared")
+        coarse, fine, overlap, _, _ = self._inputs()
+        artifact = self.root / "shared-artifact"
+        self.assertTrue(reduction.qualify_reduction(coarse, fine, overlap, artifact, synthetic=True)["passed"])
+        mode_map, qubits = self.root / "mode-map.json", self.root / "qubits.json"
+        atomic_json(mode_map, dict(zip(design.DATA_QUBITS, range(8, 12), strict=True)))
+        atomic_json(qubits, ["q0", "q1"])
+        output = self.root / "coherent-request"
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(["from-extraction", str(artifact), str(output), "--readout-modes", str(mode_map),
+                                   "--coherent-readout-qubits", str(qubits),
+                                   "--readout-amplitude", ".2", "--allow-synthetic"]), 0)
+        request = read_json(output / "experiment.json")
+        self.assertEqual(request["program"]["readout_memory"]["representation"], "coherent_dressed")
+        drive_window = request["program"]["operations"][-1]["instrument"]
+        source_frequency = next(tone["frequency_GHz"] for tone in drive_window["drives"]
+                                if tone["resonator"] == "r_q0")
+        source_tones = [tone for tone in drive_window["drives"] if tone["frequency_GHz"] == source_frequency]
+        self.assertEqual([tone["resonator"] for tone in source_tones], ["r_q0", "r_q1"])
+        drive_window.update(duration_ns=4., drive_duration_ns=3., drives=source_tones)
+        result = run_request(request, self.root / "coherent-experiment")
+        self.assertEqual(result["status"], "PASS")
+        self.assertGreater(result["readout"]["branch_photons"][0]["r_q1"]["mean_photons"], 0.)
+
     def test_failed_holdout_keeps_report_and_withholds_model(self):
         coarse, fine, overlap, _, _ = self._inputs(holdout_gain=.25)
         artifact = self.root / "failed"

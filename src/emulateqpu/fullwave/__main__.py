@@ -87,8 +87,11 @@ def main(argv=None):
     extraction.add_argument("--targets", type=Path, help="JSON idle transition targets in GHz keyed by mode")
     extraction.add_argument("--schedule", type=Path, help="Optional schedule JSON")
     extraction.add_argument("--readout-modes", type=Path, help="JSON map of readout qubits to field-identified mode IDs")
-    extraction.add_argument("--persistent-readout-levels", type=Path,
-                            help="JSON map of selected readout qubits to retained resonator Fock levels")
+    representation = extraction.add_mutually_exclusive_group()
+    representation.add_argument("--persistent-readout-levels", type=Path,
+                                help="JSON map of selected readout qubits to retained resonator Fock levels")
+    representation.add_argument("--coherent-readout-qubits", type=Path,
+                                help="JSON list of readout qubits for persistent dressed coherent fields")
     extraction.add_argument("--readout-amplitude", type=float, default=.001)
     extraction.add_argument("--radiative-trajectories", type=int, help="Use EPR port losses as local T1 rates")
     extraction.add_argument("--allow-synthetic", action="store_true")
@@ -168,7 +171,8 @@ def main(argv=None):
         elif args.command == "from-extraction":
             from .extraction import write_experiment
 
-            optional = {key: read_json(path) for key in ("line_responses", "targets", "schedule", "readout_modes", "persistent_readout_levels")
+            optional = {key: read_json(path) for key in ("line_responses", "targets", "schedule", "readout_modes",
+                                                        "persistent_readout_levels", "coherent_readout_qubits")
                         if (path := getattr(args, key)) is not None}
             result = write_experiment(args.artifact, args.output, mesh_report=args.mesh_report,
                                       flux_transfer=args.flux_transfer, readout_amplitude=args.readout_amplitude,

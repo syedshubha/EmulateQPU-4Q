@@ -131,10 +131,10 @@ def controls_at_time(model, s, t):
 
 
 def _real_spmm(A, X):
-    """Real CSR times complex dense without complex sparse copies."""
+    """Real operator times complex dense without a complex operator copy."""
     X = np.ascontiguousarray(X); D, k = X.shape
     Xr = X.view(np.float64).reshape(D, 2*k)
-    return np.ascontiguousarray(A@Xr).view(np.complex128).reshape(D, k)
+    return np.ascontiguousarray(A@Xr).view(np.complex128).reshape(A.shape[0], k)
 
 
 def propagate(model, schedule, *, inputs=None, rtol=1e-9, atol=1e-11, samples=3, keep_states=False):

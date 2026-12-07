@@ -1,7 +1,8 @@
 # Persistent resonator readout
 
 A chain program can retain the joint density matrix of its circuit and readout
-resonators. The resonators start in vacuum at program initialization. Every
+resonators in the finite-Fock representation. The resonators start in vacuum
+at program initialization. Every
 readout window, wait, feedback delay, and concurrent circuit pulse then acts on
 the joint state. An operation checkpoint carries that state, including
 qubit–resonator correlations and the absolute clock.
@@ -72,6 +73,62 @@ budget. Select one input state per request. The chain's ordinary T1, T2 and
 other local jump operators contribute deterministically to the joint density
 equation. Reported energy observables still use the reduced chain density.
 
+## Coherent fields on the full chain
+
+Set `program.readout_memory.representation` to `coherent_dressed`, omit
+`levels` from the pole records, and select a dressed encoding. This represents
+each linear pole by one complex amplitude for each selected dressed circuit
+state. The circuit eigenstates and energies still come from the requested
+chain basis, including the uncapped 2,187-state four-qubit chain. Select several
+`initial.labels` to propagate one channel on those labelled inputs together.
+
+For linear poles in independent Markov vacuum baths, the model follows
+Gambetta et al.'s conditional coherent-field construction.
+[Gambetta et al. (2008)](https://doi.org/10.1103/PhysRevA.77.012112)
+
+The model uses the diagonal expectation of each local-level dispersive shift in each
+dressed eigenstate. If $\chi_{sm}$ is that angular-frequency shift of pole $m$,
+the reduced circuit coherence $\rho_{st}$ acquires a cumulative multiplier with
+logarithmic derivative $-i\sum_m(\chi_{sm}-\chi_{tm})\alpha_{sm}\alpha_{tm}^*$.
+This keeps the phase and the effect of entanglement with the fields through
+waits and subsequent windows. The simulator retains the multiplier and the
+current fields in checkpoints. With $L$ selected dressed states and $M$ poles,
+the readout dynamics uses $L M$ amplitudes and an $L\times L$ multiplier.
+
+To represent one source on a shared feedline, give each affected pole a tone
+with the same source frequency and the amplitude and phase delivered to that
+pole. For example, an assumed source at 6.5 GHz can drive both `r_q0` and
+`r_q1` with the two entries below. Each pole uses its own declared input
+coupling and linewidth.
+
+```json
+[
+  {"resonator": "r_q0", "frequency_GHz": 6.5,
+   "amplitude_sqrt_photons_per_ns": 0.08, "phase_rad": 0.0},
+  {"resonator": "r_q1", "frequency_GHz": 6.5,
+   "amplitude_sqrt_photons_per_ns": 0.016, "phase_rad": -0.3}
+]
+```
+
+Use the same `persistent_dispersive` instrument for these tones. The output
+stores starting and ending photon occupations, integrated occupation, and
+emitted photon counts. An `observe` event and the final result include mean
+photons per labelled input, in request order. `readout_states.npz` contains
+`amplitudes` indexed by dressed state and pole, plus the common `log_kernel`.
+The result lists those axes and the RMS shift operator residual omitted by the
+dressed-diagonal approximation for each state and pole.
+
+Apply circuit pulses before the first persistent window. At that window the
+solver checks each factor column for amplitude outside the selected dressed
+subspace. `projection_amplitude_tolerance` defaults to $10^{-8}$. For an
+explicitly tolerated residual, the result records the projected amplitude and
+discarded input trace. Subsequent operations support readout, idle, observation,
+virtual Z, and dressed projective measurement. Dressed projectors require the
+complete computational encoding. Use finite-Fock evolution for concurrent
+circuit controls, local-level projectors during readout, circuit noise, or
+measurement-induced transitions. The coherent model represents shared-feedline
+drive delivery with per-pole tones and uses independent pole loss baths.
+
 ## Interpret transitions and truncation
 
 Each transition row defines a jump from one retained local qubit level to
@@ -100,9 +157,12 @@ extended instrument.
 
 With field-identified pole IDs, `fullwave from-extraction --readout-modes`
 accepts an additional `--persistent-readout-levels` JSON file such as
-`{"q0": 5}`. The builder binds the selected poles, all their data-mode
+`{"q0": 5}`. For the coherent representation give
+`--coherent-readout-qubits` a JSON list such as `["q0", "q1"]`. The
+builder binds the selected poles, all their data-mode
 cross-Kerr shifts, signed terminal loading, and the qualification identity.
-Edit the generated program to insert waits and further readout windows.
+To model one source at a time, retain its frequency across the selected
+poles. Edit the generated program to insert waits and further readout windows.
 This path uses port-to-mode loading for the coherent drive. The existing
 endpoint IQ path uses scattering data for its receiver baseline.
 

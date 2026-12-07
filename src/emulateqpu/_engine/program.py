@@ -148,20 +148,32 @@ def _evolve_all(model, branches, schedule_for, t0, T, solver, bath, rng):
 
 def validate_readout_memory_program(cell, dimensions, program):
     """Check the program-level resonators and their unconditional readout windows."""
-    from .readout_memory import validate_config, validate_drives
+    from .readout_memory import COHERENT_DRESSED, validate_config, validate_drives
 
     spec = program['readout_memory']
-    validate_config(cell, dimensions, spec)
+    config = validate_config(cell, dimensions, spec)
+    coherent = config['representation'] == COHERENT_DRESSED
+    started = False
     for op in program['operations']:
         if not isinstance(op, dict):
             raise ValueError('Program operation must be an object')
         if op.get('op') == 'reset':
             raise ValueError('Persistent readout programs support pulse-based reset through conditional evolution')
+        if coherent and op.get('op') == 'evolve' and started:
+            schedule = op.get('schedule', {})
+            if schedule.get('drives') or schedule.get('flux'):
+                raise ValueError('Coherent dressed readout supports active circuit pulses only before the first readout window')
         if op.get('op') != 'measure':
             continue
         inst = op.get('instrument', {})
         name = inst.get('model', 'ideal_projective')
+        if coherent and (started or name == PERSISTENT_READOUT):
+            concurrent = op.get('concurrent') or {}
+            if concurrent.get('drives') or concurrent.get('flux'):
+                raise ValueError('Coherent dressed readout does not support concurrent circuit pulses after readout begins')
         if name == 'ideal_projective':
+            if coherent and started and inst.get('basis', 'local_levels') != 'dressed_computational':
+                raise ValueError('Coherent dressed readout requires dressed projectors after readout begins')
             continue
         if name != PERSISTENT_READOUT:
             raise ValueError('Persistent readout requires persistent_dispersive or ideal_projective instruments')
@@ -170,6 +182,7 @@ def validate_readout_memory_program(cell, dimensions, program):
         if inst.get('outcome', 'unconditional') != 'unconditional':
             raise ValueError('Persistent dispersive readout supports the unconditional channel')
         validate_drives(spec, inst.get('drives', []))
+        started = True
 
 
 def _density_branch(branch, rho):
@@ -338,12 +351,16 @@ def run_program(model, program, *, energies=None, process_inputs=None,
     E = energies if energies is not None else EnergyTerms(model)
     bath = None
     memory = None
+    coherent = None
     if 'readout_memory' in p:
-        from .readout_memory import build_readout_memory
+        from .readout_memory import COHERENT_DRESSED, build_readout_memory
 
-        if input_columns != 1:
+        if p['readout_memory'].get('representation') == COHERENT_DRESSED:
+            coherent = build_readout_memory(model, p['readout_memory'], noise=noise)
+        elif input_columns != 1:
             raise ValueError('Persistent readout needs one selected input state per request')
-        memory = build_readout_memory(model, p['readout_memory'], noise=noise)
+        else:
+            memory = build_readout_memory(model, p['readout_memory'], noise=noise)
     program_id = digest(p)
     if noise is not None:
         from .noise import build_bath
@@ -378,6 +395,8 @@ def run_program(model, program, *, energies=None, process_inputs=None,
         branches = [b.copy() for b in resume_state['branches']]
         if memory is not None and any(b.V.shape[0] != memory.dimension or b.block for b in branches):
             raise ValueError('Checkpoint state differs from the declared joint readout basis')
+        if coherent is not None:
+            coherent.restore(resume_state.get('coherent_readout_active'), resume_state.get('coherent_readout_state'))
         p_in = resume_state['input_trace']; trace = deepcopy(resume_state['trace'])
         pruned = resume_state['pruned_probability']; observations = deepcopy(resume_state['observations'])
         discarded_total = resume_state['compression_discarded_trace']
@@ -388,8 +407,19 @@ def run_program(model, program, *, energies=None, process_inputs=None,
         rng = np.random.default_rng(np.random.SeedSequence([noise_seed, cursor])) if bath is not None else None
 
         def advance(select, instrument=None):
+            nonlocal branches, discarded_total
             if memory is not None:
                 return _evolve_with_readout(model, memory, branches, select, t0, T, solver, instrument)
+            if coherent is not None and (coherent.active or instrument is not None):
+                projection = None
+                if not coherent.active:
+                    branches, amplitude, lost = coherent.project(branches)
+                    discarded_total += lost
+                    projection = dict(maximum_removed_amplitude=amplitude, discarded_input_trace=lost)
+                events = coherent.evolve(branches, T, t0, instrument, rtol=solver['rtol'], atol=solver['atol'])
+                if projection is not None and events:
+                    events[0]['dressed_readout_projection'] = projection
+                return events
             return _evolve_all(model, branches, select, t0, T, solver, bath, rng)
 
         if st['op'] in ('wait', 'latency_wait'):
@@ -405,10 +435,15 @@ def run_program(model, program, *, energies=None, process_inputs=None,
             obs = dict(label=st['label'], clock_ns=t0, branches=[])
             for b in branches:
                 reduced = b if memory is None else _density_branch(b, memory.reduced_density(b.density()))
+                if coherent is not None:
+                    reduced = coherent.reduced_branch(b)
                 rep = E.report(reduced, regions)
                 rep.update(record=b.record, populations=_populations(model, reduced))
                 if memory is not None:
                     rep['readout_photons'] = memory.photon_evidence(b.density())
+                if coherent is not None:
+                    rep['readout_photons'] = coherent.photon_evidence(b)
+                    rep['readout_input_photons'] = coherent.input_photon_evidence(b)
                 obs['branches'].append(rep)
             observations.append(obs); ev['observation'] = st['label']
         elif st['op'] == 'reset':
@@ -461,8 +496,11 @@ def run_program(model, program, *, energies=None, process_inputs=None,
             compression_discarded_trace=discarded_total,
             solver=solver, program=p, rng_policy=(
                 'Deterministic joint readout density evolution' if memory is not None else
+                'Deterministic coherent fields conditioned on dressed states' if coherent is not None else
                 'Independent noise stream from request seed and stage cursor, plus explicit measurement seeds'
                 if bath is not None else 'Explicit per-measurement seed in the immutable program'))
+        if coherent is not None:
+            checkpoint.update(coherent_readout_active=coherent.active, coherent_readout_state=coherent.payload())
         if checkpoint_callback is not None: checkpoint_callback(checkpoint)
         if stop_after_stages is not None and completed_here >= stop_after_stages: break
     probs = [b.probability() for b in branches]
@@ -477,6 +515,13 @@ def run_program(model, program, *, energies=None, process_inputs=None,
                                              for pole in p['readout_memory']['poles']],
                                    'order': 'qubit product basis major, resonator Fock levels minor'}}
         branches = [_density_branch(b, memory.reduced_density(b.density())) for b in branches]
+    if coherent is not None:
+        extra = {'coherent_readout_state': coherent.payload(), 'readout_basis': coherent.basis_record(),
+                 'readout_photons': [coherent.photon_evidence(b) for b in branches],
+                 'readout_input_photons': [coherent.input_photon_evidence(b) for b in branches]}
+        branches = [coherent.reduced_branch(b) for b in branches]
+        probs = [b.probability() for b in branches]
+        total_p = float(sum(probs)+pruned)
     return dict(schema=PROGRAM_SCHEMA+'.result', program_sha256=program_id, duration_ns=clock,
                 scheduled_duration_ns=total, complete=(next_stage == len(stages)), next_stage=next_stage, branches=branches,
                 records=[b.record for b in branches], probabilities=probs, probability_total=total_p, input_trace=p_in,

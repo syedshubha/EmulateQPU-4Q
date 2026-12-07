@@ -108,6 +108,33 @@ checks populations and Ramsey quadratures at two times. The accelerated
 T1, T2, and thermal parameters exercise the transitions over a short test
 window. Run the check with `just reference`.
 
+### Idle evolution on large chain bases
+
+Large dressed encodings first use overlap-tracking Davidson. The automatic
+assignment requires each encoded state to carry over half of its bare row's
+weight and pass the orthogonality check. Ambiguous assignments use the
+shift-invert search. Long idle segments can cache up to 128 low-energy modes
+per parity, in addition to the encoded modes. A candidate expansion must
+meet the requested tolerance after adding the initial off-span norm and a
+finite-time bound from the full Hamiltonian's eigenvector residuals. Any
+column that fails this check uses the full sparse exponential.
+
+For large noisy idle, the cached basis instead uses up to 64 complex-energy
+modes per generator block. The contractive no-jump evolution gives a
+similar residual bound. The reduced action must also certify the normalized
+output and put the survival threshold below its lower bound. Possible jumps
+use the full-space evolution to locate the event. A stricter solver tolerance,
+stronger bath or substantial higher-energy component can trigger fallback.
+
+On a full five-data chain of 19,683 states, four inputs mixed with a
+`1e-3` low-energy amplitude propagated through a 100 ns idle in about 9 s
+with a cold basis and 43 ms with the basis cached. The maximum state-column
+error versus individually computed spectral phases was below `6e-14` on that
+example. The one-trajectory noisy benchmark used four inputs, 25 µs T1,
+35 µs T2, 2% thermal population and `rtol=1e-8`. Its no-event interval used
+the reduced action and took about 18 s cold and 16 ms warm. Run time depends
+on the input, tolerance and bath.
+
 ### Configure the site profile
 
 Use a circuit profile with the installed Python interpreter and a run directory
