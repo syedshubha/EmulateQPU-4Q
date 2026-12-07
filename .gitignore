@@ -56,3 +56,8 @@ __pycache__/
 !/reproducibility/mesh-ladder/p2-assembled-coarse-terminal-C.csv
 !/reproducibility/mesh-ladder/p2-assembled-medium-terminal-C.csv
 !/reproducibility/mesh-ladder/p2-assembled-fine-terminal-C.csv
+!/reproducibility/mesh-ladder/refined-p2/
+!/reproducibility/mesh-ladder/refined-p2/ladder-refined-coarse-terminal-C.csv
+!/reproducibility/mesh-ladder/refined-p2/ladder-refined-medium-terminal-C.csv
+!/reproducibility/mesh-ladder/refined-p2/ladder-refined-fine-terminal-C.csv
+!/reproducibility/mesh-ladder/refined-p2/mesh-report.json

@@ -20,9 +20,9 @@ tetrahedral meshes. The second-order run used full assembly. Both orders exceede
 the 2% threshold. On the medium-to-fine interval, the terminal-capacitance
 and differential charging-energy differences fell from 13.02% and 10.98%
 at first order to 5.59% and 5.29% at second order. The largest second-order
-charging-energy diagonal change was 7.84% at `q1`. These tables support a local numerical diagnostic. Pinned
-Palace v0.18.0 electrostatic qualification, electrodynamic mesh and port
-qualification, and physical-device validation remain open.
+charging-energy diagonal change was 7.84% at `q1`. These tables support a
+local numerical diagnostic. Palace v0.18.0 was used for the separate refined
+study below.
 
 To regenerate the inputs, use `python -m emulateqpu.fullwave.mesh_study prepare`
 with `--order 1` for the first-order study or `--order 2 --full-assembly` for
@@ -32,3 +32,19 @@ Palace executable. Use `mesh_study analyze` to produce a fresh report. The
 saved tables can also be checked without Palace by running the adjacent
 `replay.py` script in the installed project environment with the `physical`
 extra. The replay verifies the saved table hashes and recalculates the metrics.
+
+## Pinned refined P2 study
+
+The three levels used the original grounded-terminal geometry, Gmsh 4.15.2,
+and Palace v0.18.0 at P2 with full assembly and two MPI ranks. All levels
+completed. Both intervals exceeded the three 2% limits.
+[Refined mesh qualification report](refined-p2/mesh-report.json)
+
+Run `python reproducibility/mesh-ladder/replay.py` from the repository root.
+It checks each native `terminal-C.csv` against the SHA-256 in the report and
+recomputes the terminal-capacitance and charging-energy matrices, the
+interval metrics, and the isolated frequency shifts. The saved evidence
+supports replay of the numerical comparison. To rerun the field solves,
+prepare the legacy geometry with `--legacy --ladder refined --full-assembly`
+and use the pinned Palace executable and build manifest.
+[Workstation instructions](../../docs/MESH_QUALIFICATION.md#run-on-a-workstation)

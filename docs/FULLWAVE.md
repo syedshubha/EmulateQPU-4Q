@@ -87,7 +87,12 @@ For a three-level electrostatic ladder with fixed geometry, use the [mesh qualif
 
 ## Adjust the layout and compare isolation
 
-The bare-die `layout`, `prepare`, and `mesh_study prepare` commands accept `--drive-gap-um` to move all four XY pickups relative to their islands and `--readout-frequencies-ghz` to set the nominal resonator lengths in `q0` through `q3` order. Select `--readout-topology dedicated` or `shared`. The generated design records the polygons and has a content hash that follows it through GDS export, field preparation, and reduction. Resonator targets set the geometry. Solved resonances depend on loading, packaging, and the fields.
+The bare-die `layout`, `prepare`, and `mesh_study prepare` commands accept
+`--n-data` for two through eight data qubits. The default reference has four.
+Use `--drive-gap-um` to move the XY pickups relative to their islands and
+`--readout-frequencies-ghz` to set one nominal frequency per data qubit in chain
+order. The mounted die, carrier routes, and wire bonds use the four-qubit
+reference hardware geometry. Select `--readout-topology dedicated` or `shared`. The generated design records the polygons and has a content hash that follows it through GDS export, field preparation, and reduction. Resonator targets set the geometry. Solved resonances depend on loading, packaging, and the fields.
 
 ```sh
 work=$(mktemp -d /tmp/qpu4-isolation.XXXXXX)
@@ -109,6 +114,10 @@ uv run --locked python -m emulateqpu.fullwave compare-isolation \
   "$work/dedicated-reduction" "$work/shared-reduction" --band-ghz 4.5 6.0 \
   > "$work/isolation.json"
 ```
+
+For a mounted assembly, `prepare-drive` and `reduce-drive` also use the
+driven junction-voltage tables to resolve coupling to the internal junctions.
+[Mounted junction-voltage workflow](DRIVE_TRANSFER.md)
 
 For each driven XY port, the report gives power fractions at the other drives and at the physically connected readout endpoints, along with source reflection. It uses the common solved frequency samples and matched 50 Ω reference planes. Choose the comparison band and sample density around the intended workload and inspect the reported sample grid. Use field-identified resonator populations, realized spacing and linewidths, and state-dependent receiver checks to judge whether a candidate also meets its control and readout requirements.
 

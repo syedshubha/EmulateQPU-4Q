@@ -14,7 +14,7 @@ from ..palace import launch_palace, plan_palace
 from .design import (electrostatic_terminals, ALL_LADDER_MESHES, LADDER_MESHES, LADDER_OUTPUT_DIRECTORY, LEGACY_DESIGN_SCHEMA,
                      PALACE_COMMIT, PALACE_TAG, READOUT_TOPOLOGIES, REFINED_LADDER_MESHES,
                      _configs, _electrostatic_options, _validate_readout_topology,
-                     add_planar_design_arguments, four_qubit_design, ladder_mesh_settings, prepare_design)
+                     add_planar_design_arguments, chain_design, ladder_mesh_settings, prepare_design)
 from .reduction import _case, _column, _indices, _table
 
 STUDY_SCHEMA = "emulateqpu.fullwave.electrostatic-mesh-study.v1"
@@ -49,7 +49,8 @@ def _input_bindings(root, order, full_assembly, ladder):
         if case.is_symlink():
             raise ValueError(f"Unsafe mesh level {case}")
         _, manifest, design = _case(case, level)
-        settings = ladder_mesh_settings(level, legacy=design["schema"] == LEGACY_DESIGN_SCHEMA)
+        settings = ladder_mesh_settings(level, legacy=design["schema"] == LEGACY_DESIGN_SCHEMA,
+                                        n_data=design.get("data_qubit_count", 4))
         count = manifest["tetrahedra"]
         if (manifest["mesh_settings"] != settings or type(count) is not int
                 or not 0 < count <= settings["maximum_tetrahedra"]):
@@ -93,23 +94,23 @@ def register_study(root, *, order=2, full_assembly=False, ladder="standard"):
 
 
 def prepare_study(root, *, order=2, full_assembly=False, legacy=False, readout_topology="dedicated",
-                  readout_frequencies_GHz=None, drive_gap_um=None, ladder="standard"):
+                  readout_frequencies_GHz=None, drive_gap_um=None, ladder="standard", n_data=4):
     """Generate three fixed-geometry meshes and register the study before any solve."""
     if type(order) is not int or order not in (1, 2):
         raise ValueError("Electrostatic order must be 1 or 2")
     if ladder not in LADDERS:
         raise ValueError(f"Unknown mesh study ladder {ladder!r}")
     _validate_readout_topology(legacy, readout_topology)
-    if readout_frequencies_GHz is not None or drive_gap_um is not None:
-        four_qubit_design(legacy=legacy, readout_topology=readout_topology,
-                          readout_frequencies_GHz=readout_frequencies_GHz, drive_gap_um=drive_gap_um)
+    if readout_frequencies_GHz is not None or drive_gap_um is not None or n_data != 4:
+        chain_design(n_data, legacy=legacy, readout_topology=readout_topology,
+                     readout_frequencies_GHz=readout_frequencies_GHz, drive_gap_um=drive_gap_um)
     root = Path(root).resolve()
     root.mkdir(parents=True, exist_ok=False)
     for level in LADDERS[ladder]:
         prepare_design(root / level, refinement=level, electrostatic_order=order,
                        electrostatic_full_assembly=full_assembly, legacy=legacy,
                        readout_topology=readout_topology, readout_frequencies_GHz=readout_frequencies_GHz,
-                       drive_gap_um=drive_gap_um)
+                       drive_gap_um=drive_gap_um, n_data=n_data)
     return register_study(root, order=order, full_assembly=full_assembly, ladder=ladder)
 
 
@@ -383,7 +384,7 @@ def main(argv=None):
         if name == "prepare":
             command.add_argument("--legacy", action="store_true", help="Prepare the original q1-only readout design")
             command.add_argument("--readout-topology", choices=READOUT_TOPOLOGIES, default="dedicated",
-                                 help="Choose four dedicated feedlines or one shared feedline (default: dedicated)")
+                                 help="Choose dedicated feedlines or one shared feedline (default: dedicated)")
             add_planar_design_arguments(command)
     run = commands.add_parser("run")
     run.add_argument("study", type=Path)
@@ -405,7 +406,7 @@ def main(argv=None):
             result = prepare_study(args.study, order=args.order, full_assembly=args.full_assembly,
                                    legacy=args.legacy, readout_topology=args.readout_topology,
                                    readout_frequencies_GHz=args.readout_frequencies_ghz, drive_gap_um=args.drive_gap_um,
-                                   ladder=args.ladder)
+                                   ladder=args.ladder, n_data=args.n_data)
         elif args.command == "register":
             result = register_study(args.study, order=args.order, full_assembly=args.full_assembly, ladder=args.ladder)
         elif args.command == "run":

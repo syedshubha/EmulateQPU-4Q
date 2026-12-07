@@ -5,11 +5,14 @@ import unittest
 import numpy as np
 import qutip
 import scqubits
+from scipy.constants import elementary_charge, h
 from scipy.integrate import solve_ivp
+from threadpoolctl import threadpool_limits
 
 from emulateqpu.chain import linear_chain_cell
 from emulateqpu._engine.evolve import propagate_states
 from emulateqpu._engine.model import _local, build_model, static_zz_MHz
+from emulateqpu._engine.noise import build_bath
 
 
 def reference_chain(cell, dims):
@@ -39,11 +42,11 @@ def reference_chain(cell, dims):
     for i in range(len(dims)):
         for j in range(i):
             h0 += 8 * ec[i, j] * n_ops[i] * n_ops[j]
-    return h0, cos_ops
+    return h0, n_ops, cos_ops
 
 
 def flux_reference(cell, dims, initial, times, current, transfers):
-    h0, cos_ops = reference_chain(cell, dims)
+    h0, _, cos_ops = reference_chain(cell, dims)
     vacuum = qutip.basis(list(dims), [0] * len(dims))
 
     def delta_ej(i, scale):
@@ -102,6 +105,100 @@ class PhysicsReferenceTests(unittest.TestCase):
         expected = np.stack([state.full()[:, 0] for state in result.states])
         np.testing.assert_allclose(actual["states"][:, :, 0], expected, atol=3e-9, rtol=0)
 
+    def test_coupled_physical_drive_with_thermal_and_dephasing_baths_matches_qutip(self):
+        dims = [3, 2, 3]
+        cell = linear_chain_cell(2, coupling_GHz=.012)
+        cell["EC_matrix_GHz"][0][2] = cell["EC_matrix_GHz"][2][0] = -.006
+        coefficients = [.11, .04, -.07]
+        cell["drive_lines"] = {"drive_q0": coefficients}
+        model = build_model(cell, dims)
+        params = {
+            "q0": {"T1_ns": .78, "T2_ns": .68, "thermal_excited_population": .17},
+            "q1": {"T1_ns": .92, "T2_ns": .80, "thermal_excited_population": .26},
+        }
+        bath = build_bath(model, {"model": "local_markov_trajectories", "modes": params})
+        duration, offset, frequency, amplitude, phase = .84, .27, 5.11, 4.1, .43
+        schedule = {
+            "duration_ns": duration,
+            "drives": [{"line": "drive_q0", "amplitude_uV": amplitude, "frequency_GHz": frequency,
+                        "phase_rad": phase, "envelope": "cosine"}],
+        }
+        initial = (qutip.basis(dims, [1, 0, 0]) + 1j*qutip.basis(dims, [0, 0, 0]))/np.sqrt(2)
+        trajectories = 384
+        vectors = np.repeat(initial.full(), trajectories, axis=1)/np.sqrt(trajectories)
+        with threadpool_limits(1):
+            actual = propagate_states(model, schedule, vectors, bath=bath, trajectory_columns=1,
+                                      rng=np.random.default_rng(20261206), carrier_time_offset_ns=offset,
+                                      samples=3, keep_states=True, rtol=2e-8, atol=1e-10)
+        self.assertEqual(actual["trajectory_count"], trajectories)
+        self.assertLess(actual["norm_error"], 1e-11)
+        for q in params:
+            for process in ("relax", "heat", "dephase"):
+                self.assertGreater(sum(value for name, value in actual["quantum_jumps"].items()
+                                       if name.startswith(f"{q}:{process}")), 0)
+
+        # Build all local operators from independently diagonalized scqubits
+        # levels. Derive the transition rates from the declared thermal odds.
+        h0, charges, _ = reference_chain(cell, dims)
+        c_ops = []
+        identities = [qutip.qeye(dim) for dim in dims]
+
+        def embed(local, mode):
+            factors = identities.copy()
+            factors[mode] = local
+            return qutip.tensor(factors)
+
+        number_operators = []
+        for mode, qubit in ((0, "q0"), (2, "q1")):
+            settings = params[qubit]
+            dimension = dims[mode]
+            gaps = np.diff(scqubits.Transmon(EJ=cell["EJ_idle_GHz"][mode],
+                                            EC=cell["EC_matrix_GHz"][mode][mode],
+                                            ng=0, ncut=cell["ncut"]).eigenvals(evals_count=dimension))
+            occupation = settings["thermal_excited_population"]
+            inv_temperature = np.log((1-occupation)/occupation)/gaps[0]
+            for level, gap in enumerate(gaps, start=1):
+                thermal_factor = np.exp(-gap*inv_temperature)
+                downward = (level/settings["T1_ns"])/(1+thermal_factor)
+                lower = qutip.basis(dimension, level-1)*qutip.basis(dimension, level).dag()
+                c_ops.extend((np.sqrt(downward)*embed(lower, mode),
+                              np.sqrt(downward*thermal_factor)*embed(lower.dag(), mode)))
+            number = embed(qutip.num(dimension), mode)
+            c_ops.append(np.sqrt(2/settings["T2_ns"]-1/settings["T1_ns"])*number)
+            number_operators.append(number)
+
+        def tone(t):
+            angular_voltage = 2*np.pi*(2*elementary_charge/h)*1e-15*amplitude
+            return angular_voltage*np.sin(np.pi*t/duration)**2*np.cos(2*np.pi*frequency*(t+offset)+phase)
+
+        driven_charge = sum(a*n for a, n in zip(coefficients, charges, strict=True))
+        times = actual["times_ns"]
+        options = {"method": "vern9", "rtol": 1e-10, "atol": 1e-12, "max_step": 1/(24*frequency)}
+        expected = qutip.mesolve(qutip.QobjEvo([2*np.pi*h0, [driven_charge, tone]]),
+                                 initial, times, c_ops=c_ops, options=options).states
+        # A spectator Ramsey quadrature detects the signed phase of its weak
+        # drive. A matched calculation with no spectator route confirms this.
+        q1_lower = embed(qutip.basis(3, 0)*qutip.basis(3, 1).dag(), 2)
+        q1_x = q1_lower+q1_lower.dag()
+        q1_y = -1j*(q1_lower-q1_lower.dag())
+        without_routing = qutip.mesolve(qutip.QobjEvo([2*np.pi*h0, [coefficients[0]*charges[0], tone]]),
+                                        initial, times, c_ops=c_ops, options=options).states[-1]
+        route_sensitivity = np.linalg.norm([qutip.expect(O, expected[-1]-without_routing) for O in (q1_x, q1_y)])
+        self.assertGreater(route_sensitivity, .035)
+        q0_lower = embed(qutip.basis(3, 0)*qutip.basis(3, 1).dag(), 0)
+        q0_y = -1j*(q0_lower-q0_lower.dag())
+        observables = dict(zip(("q0_number", "q1_number", "q0_y", "q1_x", "q1_y"),
+                               (*number_operators, q0_y, q1_x, q1_y), strict=True))
+        for time, sample, reference in zip(times[1:], actual["states"][1:], expected[1:], strict=True):
+            normalized = sample*np.sqrt(trajectories)
+            for name, observable in observables.items():
+                with self.subTest(time_ns=time, observable=name):
+                    values = np.sum(normalized.conj()*(observable.full() @ normalized), axis=0).real
+                    discrepancy = abs(values.mean()-qutip.expect(observable, reference))
+                    # Allow Monte Carlo scatter, with a small floor for near-deterministic observables.
+                    tolerance = 5*values.std(ddof=1)/np.sqrt(trajectories)+.005
+                    self.assertLess(discrepancy, min(.055, tolerance))
+
     def test_static_zz_across_flux_bias_matches_independent_cosine_chain(self):
         dims = (4, 5, 4)
         cell = linear_chain_cell(2, coupling_GHz=0.006)
@@ -115,7 +212,7 @@ class PhysicsReferenceTests(unittest.TestCase):
                 cell["idle_flux_Phi0"][1] = bias
                 cell["EJ_idle_GHz"][1] = ej_max * np.cos(np.pi * bias)
                 model = build_model(cell, dims)
-                h0, _ = reference_chain(cell, dims)
+                h0, _, _ = reference_chain(cell, dims)
                 energies, vectors = h0.eigenstates()
                 overlaps = np.abs(np.column_stack([v.full()[product_rows, 0] for v in vectors])) ** 2
                 labels = np.argmax(overlaps, axis=1)

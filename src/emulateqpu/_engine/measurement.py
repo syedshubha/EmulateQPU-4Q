@@ -14,8 +14,8 @@ Instruments (all exact for the declared model, nothing postselected):
    - local_levels: projectors on the bare local levels of the measured data modes (the twin's local_levels basis).
      Outcomes are bitstrings over the measured qubits plus 'leakage' (any measured level >= 2), or every level
      tuple when resolution = 'all_levels'.
-   - dressed_computational: the 2^n dressed computational vectors plus their complement 'leakage'. Allowed only when
-     every data qubit is measured; a subset of a multi-qubit dressed basis is not a local measurement.
+   - dressed_computational: project onto dressed bitstrings grouped by the selected data bits. All groups together
+     span the complete dressed encoding. Its complement is reported as 'leakage'.
 2. dispersive_qnd_heterodyne (twin model). Each channel is a readout resonator coupled to a filter, with the
    terminal vacuum Markov channel L = sqrt(kappa_f) a_f. During the window, the bare local levels of the affected
    data modes are frozen. The response of each level label gives observed heterodyne amplitudes (efficiency eta),
@@ -318,15 +318,15 @@ def ideal_outcomes(model, qubits, basis='local_levels', resolution='computationa
         else: raise ValueError('resolution must be computational_plus_leakage or all_levels')
         return out
     if basis == 'dressed_computational':
-        if sorted(modes) != sorted(model.data_modes): raise ValueError('dressed_computational requires measuring every data qubit')
         if model.analysis.get('encoding_kind', 'dressed') != 'dressed' or model.encoding.shape[1] != 2**len(model.data_modes):
-            raise ValueError('dressed_computational measurement requires the complete dressed encoding; use local_levels for selected inputs')
+            raise ValueError('dressed_computational measurement requires the complete dressed encoding')
         nd = len(model.data_modes); order = [model.data_modes.index(i) for i in modes]
         labels = model.analysis.get('encoding_labels') or [''.join(map(str, b)) for b in np.ndindex((2,)*nd)]
-        out = []
+        groups = {}
         for k, label in enumerate(labels):
-            bits = tuple(map(int, label))
-            out.append((''.join(str(bits[o]) for o in order), 'vec', model.encoding[:, k:k+1]))
+            outcome = ''.join(label[o] for o in order)
+            groups.setdefault(outcome, []).append(k)
+        out = [(outcome, 'vec', model.encoding[:, indices]) for outcome, indices in groups.items()]
         out.append(('leakage', 'complement', model.encoding))
         return out
     raise ValueError('basis must be local_levels or dressed_computational')

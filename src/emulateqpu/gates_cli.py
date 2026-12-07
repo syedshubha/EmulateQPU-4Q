@@ -13,7 +13,7 @@ def add_parser(commands):
         ('template', 'Write the assumed four-qubit gate model'),
         ('calibrations', 'Write the bundled coherent pulse calibrations'),
         ('demo', 'Compile one bundled gate for process-level replay'),
-        ('calibrate', 'Fit and characterize one pulse on the four-qubit gate demo'),
+        ('calibrate', 'Fit or recharacterize one coherent gate pulse'),
         ('compile', 'Compile logical gate JSON, QASM, or IQM Circuit JSON'),
     ):
         command = sub.add_parser(name, help=description)
@@ -21,6 +21,25 @@ def add_parser(commands):
         if name in ('demo', 'calibrate'):
             command.add_argument('--gate', choices=['x', 'sx', 'cz'], default='cz')
             command.add_argument('--qubits', nargs='+', help='Data labels; defaults to q0 or q0 q1')
+        if name in ('template', 'calibrate'):
+            source = command.add_mutually_exclusive_group()
+            source.add_argument('--cell', type=Path, help='Explicit chain cell JSON, including extracted cells')
+            if name == 'template':
+                source.add_argument('--low-zz', action='store_true', help='Select the reduced idle-ZZ reference circuit')
+                source.add_argument('--from-request', type=Path, help='Promote an existing chain request to a gate template')
+            else:
+                source.add_argument('--template', type=Path, help='Experiment with a complete dressed encoding')
+            command.add_argument('--dimensions', nargs='+', type=int, help='Retained dimensions when using --cell')
+            command.add_argument('--excitation-cap', type=int, help='Optional excitation cap for the supplied circuit')
+        if name == 'calibrate':
+            command.add_argument('--refit', action='store_true', help='Fit a new pulse starting from the bundled parameters')
+            command.add_argument('--duration-ns', type=float, help='Pulse duration or seed with --fit-duration')
+            command.add_argument('--amplitude', type=float, help='Amplitude seed in GHz, µV, Φ0, or mA for the selected control')
+            command.add_argument('--drive-line', help='Physical voltage line for X and SX')
+            control = command.add_mutually_exclusive_group()
+            control.add_argument('--flux-line', help='Physical current line for CZ')
+            control.add_argument('--coupler', help='Direct SQUID flux control for CZ')
+            command.add_argument('--fit-duration', action='store_true', help='Tune CZ duration at fixed amplitude')
         elif name == 'compile':
             command.add_argument('circuit', type=Path)
             command.add_argument('--format', choices=['qasm', 'gates', 'iqm'], default='qasm')
@@ -31,23 +50,45 @@ def add_parser(commands):
 
 
 def run_command(args):
-    from .gate_demo import gate_demo_request
+    from .gate_demo import gate_demo_request, low_zz_demo_request
     from .gate_inputs import parse_iqm, parse_qasm
     from .gates import compile_gates, demo_calibrations
 
     if args.output.exists() or args.output.is_symlink():
         raise ValueError('Gate output already exists')
+    template = None
+    if args.gates_command in ('template', 'calibrate'):
+        if args.cell is not None:
+            from .gate_calibration import gate_template_from_cell
+
+            template = gate_template_from_cell(read_json(args.cell), dimensions=args.dimensions,
+                                                excitation_cap=args.excitation_cap)
+        elif args.gates_command == 'template' and args.from_request is not None:
+            if args.dimensions is not None:
+                raise ValueError('--from-request preserves the supplied retained dimensions')
+            from .gate_calibration import gate_template_from_request
+
+            template = gate_template_from_request(read_json(args.from_request), excitation_cap=args.excitation_cap)
+        elif args.dimensions is not None or args.excitation_cap is not None:
+            raise ValueError('Basis overrides require --cell or --from-request')
     if args.gates_command == 'template':
-        value = gate_demo_request()
+        value = low_zz_demo_request() if args.low_zz else (template or gate_demo_request())
     elif args.gates_command == 'calibrations':
         value = demo_calibrations()
     elif args.gates_command in ('demo', 'calibrate'):
-        qubits = args.qubits or (['q0', 'q1'] if args.gate == 'cz' else ['q0'])
+        count = 2 if args.gate == 'cz' else 1
         if args.gates_command == 'calibrate':
-            from .gate_calibration import calibrate_demo_gate
+            from .gate_calibration import calibrate_gate
 
-            value = calibrate_demo_gate(args.gate, qubits)
+            if args.template is not None:
+                template = read_json(args.template)
+            cell = (template or gate_demo_request())['device']['cell']
+            labels = [label for label, role in zip(cell['mode_labels'], cell['mode_roles']) if role == 'data']
+            value = calibrate_gate(args.gate, args.qubits or labels[:count], template=template, refit=args.refit,
+                                   duration=args.duration_ns, amplitude=args.amplitude, drive_line=args.drive_line,
+                                   flux_line=args.flux_line, coupler=args.coupler, fit_duration=args.fit_duration)
         else:
+            qubits = args.qubits or ['q0', 'q1'][:count]
             value = compile_gates(gate_demo_request(), demo_calibrations(), [{'gate': args.gate, 'qubits': qubits}])
     else:
         library = read_json(args.calibrations) if args.calibrations else demo_calibrations()

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from scipy.constants import c, elementary_charge, h, hbar
 
-from ..chain import linear_chain_cell, linear_chain_geometry
+from ..chain import linear_chain_cell, linear_chain_geometry, mode_order
 from ..io import atomic_json, digest, file_hash
 
 PALACE_TAG = "v0.18.0"
@@ -44,28 +44,35 @@ ALL_LADDER_MESHES = {**LADDER_MESHES, **REFINED_LADDER_MESHES}
 LADDER_OUTPUT_DIRECTORY = "electrostatic-raw"
 
 
-def ladder_mesh_settings(refinement, *, legacy=False):
+def ladder_mesh_settings(refinement, *, legacy=False, n_data=4):
     edge_size, volume_size = ALL_LADDER_MESHES[refinement]
     maximum = 200_000 if legacy else 550_000
     if refinement in REFINED_LADDER_MESHES:
         maximum = 800_000 if legacy else 1_800_000
+    maximum = math.ceil(maximum*max(1., n_data/4))
     return {"conductor_edge_mm": edge_size, "bulk_mm": volume_size,
             "near_edge_mm": 0.006, "influence_mm": 0.090,
             "samples_per_curve": 500, "maximum_tetrahedra": maximum}
 
 
-def _chain_sheets(bounds, *, drive_gap_um=None):
+def _chain_sheets(bounds, n_data, *, drive_gap_um=None):
     from shapely.geometry import box
 
+    modes = mode_order(n_data)
     family = None
     if drive_gap_um is not None:
-        family = {"ports": {str(i): {"drive": {"gap_um": drive_gap_um}} for i in range(0, len(MODE_ORDER), 2)}}
-    design, base = linear_chain_geometry(4, family=family)
-    assumed = linear_chain_cell(4)
+        family = {"ports": {str(i): {"drive": {"gap_um": drive_gap_um}} for i in range(0, len(modes), 2)}}
+    design, base = linear_chain_geometry(n_data, family=family)
+    if "terminal_mapping" not in design:
+        design["terminal_mapping"] = {
+            label: {"islands": [f"q{i}_a", f"q{i}_b"], "drive": f"drive{i}", "readout": f"readout{i}"}
+            for i, label in enumerate(modes)
+        }
+    assumed = linear_chain_cell(n_data)
     conductors = {}
     patches = {}
     junctions = []
-    for index, label in enumerate(MODE_ORDER):
+    for index, label in enumerate(modes):
         left, right = design["terminal_mapping"][label]["islands"]
         conductors[left], conductors[right] = base[left], base[right]
         x = design["geometry"]["qubit_positions_um"][index][0] / 1000
@@ -76,7 +83,8 @@ def _chain_sheets(bounds, *, drive_gap_um=None):
                           "inductance_H": (hbar / (2 * elementary_charge))**2 / (h * ej * 1e9),
                           "capacitance_F": 0.0})
     ports = []
-    for index, label in enumerate(DRIVE_PORTS, start=1):
+    for index, qubit in enumerate(modes[::2], start=1):
+        label = f"drive_{qubit}"
         pad = base[design["terminal_mapping"][label.removeprefix("drive_")]["drive"]]
         xlo, ylo, xhi, _ = pad.bounds
         if ylo <= DRIVE_LAUNCH_Y_MM:
@@ -130,7 +138,7 @@ def _shared_ground_bridges(planes, wall_bonded, shared_path):
     return bridges
 
 
-def _readout_sheets(bounds, design, base, conductors, patches, ports, *, shared, frequencies):
+def _readout_sheets(bounds, design, base, conductors, patches, ports, *, shared, frequencies, qubits):
     from shapely import set_precision
     from shapely.geometry import LineString, box
     from shapely.ops import unary_union
@@ -147,13 +155,13 @@ def _readout_sheets(bounds, design, base, conductors, patches, ports, *, shared,
     pickup_keepouts = []
     channels = []
     shared_path = []
-    for qubit, frequency in zip(DATA_QUBITS, frequencies, strict=True):
+    for qubit, frequency in zip(qubits, frequencies, strict=True):
         pickup = base[design["terminal_mapping"][qubit]["readout"]]
         pickup_x, pickup_y = pickup.centroid.x, pickup.bounds[1]
         left_leg, right_leg = pickup_x + 0.29, pickup_x + 0.68
         coupled_x = left_leg - width - coupling_gap
-        has_input = not shared or qubit == DATA_QUBITS[0]
-        has_output = not shared or qubit == DATA_QUBITS[-1]
+        has_input = not shared or qubit == qubits[0]
+        has_output = not shared or qubit == qubits[-1]
         feedline_path = [(left_leg, end_of_trace if has_input else join_y),
                          (left_leg, coupling_start), (right_leg, coupling_start),
                          (right_leg, end_of_trace if has_output else join_y)]
@@ -228,8 +236,9 @@ def _validate_readout_topology(legacy, readout_topology):
 
 
 def add_planar_design_arguments(parser):
-    parser.add_argument("--readout-frequencies-ghz", nargs=4, type=float, metavar=("Q0", "Q1", "Q2", "Q3"),
-                        help="Nominal readout targets that set the four bare-die resonator lengths")
+    parser.add_argument("--n-data", type=int, default=4, help="Number of data qubits on the bare die (2–8)")
+    parser.add_argument("--readout-frequencies-ghz", nargs="+", type=float, metavar="GHZ",
+                        help="One nominal resonator frequency per data qubit in layout order")
     parser.add_argument("--drive-gap-um", type=float, help="Common clearance between each XY pickup and its data island")
 
 
@@ -242,17 +251,34 @@ def _positive_layout_number(value, name):
     raise ValueError(f"{name} must be a finite positive number")
 
 
+def planar_design_id(n_data, shared):
+    if n_data == 4:
+        return SHARED_DESIGN_ID if shared else DESIGN_ID
+    kind = "shared" if shared else "dedicated"
+    return f"{n_data}-data-line-{kind}-readout-v2"
+
+
 def four_qubit_design(*, legacy=False, readout_topology="dedicated", readout_frequencies_GHz=None, drive_gap_um=None):
-    """Return the ideal enclosure, conductor polygons, and oriented port patches in mm."""
+    """Return the standard four-qubit reference geometry."""
+    return chain_design(4, legacy=legacy, readout_topology=readout_topology,
+                        readout_frequencies_GHz=readout_frequencies_GHz, drive_gap_um=drive_gap_um)
+
+
+def chain_design(n_data, *, legacy=False, readout_topology="dedicated", readout_frequencies_GHz=None, drive_gap_um=None):
+    """Return the bare-die enclosure and oriented conductors for a linear chain."""
     _validate_readout_topology(legacy, readout_topology)
+    if type(n_data) is not int or not 2 <= n_data <= 8 or (legacy and n_data != 4):
+        raise ValueError("Planar chains support 2 to 8 data qubits; the historical layout requires four")
+    modes = mode_order(n_data)
+    qubits = modes[::2]
     if legacy and (readout_frequencies_GHz is not None or drive_gap_um is not None):
         raise ValueError("Planar design controls require the four-resonator geometry")
-    frequencies = DEFAULT_READOUT_FREQUENCIES_GHZ
+    frequencies = DEFAULT_READOUT_FREQUENCIES_GHZ if n_data == 4 else tuple(round(6.45 + .6*i/(n_data-1), 3) for i in range(n_data))
     if readout_frequencies_GHz is not None:
-        if not isinstance(readout_frequencies_GHz, (list, tuple)) or len(readout_frequencies_GHz) != len(DATA_QUBITS):
-            raise ValueError("Provide four nominal readout frequencies in q0 through q3 order")
+        if not isinstance(readout_frequencies_GHz, (list, tuple)) or len(readout_frequencies_GHz) != n_data:
+            raise ValueError("Provide one nominal readout frequency per data qubit in chain order")
         frequencies = tuple(_positive_layout_number(value, f"Readout frequency for {qubit}")
-                            for qubit, value in zip(DATA_QUBITS, readout_frequencies_GHz, strict=True))
+                            for qubit, value in zip(qubits, readout_frequencies_GHz, strict=True))
     if drive_gap_um is not None:
         drive_gap_um = _positive_layout_number(drive_gap_um, "Drive gap")
         if drive_gap_um < 0.001:
@@ -260,9 +286,10 @@ def four_qubit_design(*, legacy=False, readout_topology="dedicated", readout_fre
         if drive_gap_um >= -1000 * DRIVE_LAUNCH_Y_MM:
             raise ValueError("Drive gap places the pickup beyond its launch")
     shared = readout_topology == "shared"
+    half_width = n_data-1
     bounds = ([-3.6, -0.8, -0.35, 3.6, 10.0, 0.7] if legacy
-              else [-3.6, -0.8, -0.35, 4.1, 5.25, 0.7])
-    design, base, conductors, patches, junctions, ports = _chain_sheets(bounds, drive_gap_um=drive_gap_um)
+              else [-half_width-.6, -0.8, -0.35, half_width+1.1, 5.25, 0.7])
+    design, base, conductors, patches, junctions, ports = _chain_sheets(bounds, n_data, drive_gap_um=drive_gap_um)
     channels = None
     if legacy:
         _legacy_readout(bounds, design, base, conductors, patches, ports)
@@ -270,7 +297,7 @@ def four_qubit_design(*, legacy=False, readout_topology="dedicated", readout_fre
         from shapely import set_precision
 
         channels, cpw, bridges = _readout_sheets(bounds, design, base, conductors, patches, ports, shared=shared,
-                                                frequencies=frequencies)
+                                                frequencies=frequencies, qubits=qubits)
         conductors = {name: set_precision(polygon, 1e-6) for name, polygon in conductors.items()}
         patches = {name: set_precision(polygon, 1e-6) for name, polygon in patches.items()}
     sheets = {**conductors, **{f"port_{key}": polygon for key, polygon in patches.items()}}
@@ -282,10 +309,10 @@ def four_qubit_design(*, legacy=False, readout_topology="dedicated", readout_fre
                        for name, poly in sheets.items()):
         raise ValueError(f"Invalid planar sheets or overlapping copper and port patches: {contacts}")
     record = {"schema": LEGACY_DESIGN_SCHEMA if legacy else DESIGN_SCHEMA,
-              "units": "mm", "mode_order": list(MODE_ORDER),
-              "design_id": LEGACY_DESIGN_ID if legacy else DESIGN_ID, "enclosure_mm": bounds,
+              "units": "mm", "mode_order": modes,
+              "design_id": LEGACY_DESIGN_ID if legacy else planar_design_id(n_data, shared), "enclosure_mm": bounds,
               "substrate_permittivity": SUBSTRATE_PERMITTIVITY, "junctions": junctions, "ports": ports,
-              "island_order": [island for label in MODE_ORDER
+              "island_order": [island for label in modes
                                for island in design["terminal_mapping"][label]["islands"]],
               "conductors": list(conductors), "sheets_wkt": {name: poly.wkt for name, poly in sheets.items()},
               "assumptions": {"metal": "perfect electric conductor", "substrate_loss_tangent": 0.0,
@@ -294,7 +321,7 @@ def four_qubit_design(*, legacy=False, readout_topology="dedicated", readout_fre
                               "junction_bias": "fixed idle flux, identical in field and electrostatic binding",
                               "port_type": "lumped 50-ohm sheet ports in a finite PEC enclosure"}}
     if channels is not None:
-        terminals = [*DRIVE_PORTS, *(row["resonator"] for row in channels),
+        terminals = [*(f"drive_{q}" for q in qubits), *(row["resonator"] for row in channels),
                      *dict.fromkeys(row["feedline"] for row in channels)]
         record["electrostatic_control_terminals"] = [{"label": name, "conductors": [name]} for name in terminals]
         record["readout_channels"] = channels
@@ -303,13 +330,21 @@ def four_qubit_design(*, legacy=False, readout_topology="dedicated", readout_fre
     if drive_gap_um is not None and drive_gap_um != design["geometry"]["drive_gap_um"]:
         record["drive_gap_um"] = drive_gap_um
     if shared:
-        record["design_id"] = SHARED_DESIGN_ID
         record["readout_topology"] = "shared"
         record["ground_bridges"] = bridges
         record["assumptions"]["readout"] = "four open-ended half-wave CPW resonators on one two-port feedline"
         record["assumptions"]["ground_return"] = (
             "coplanar ground segments bonded by ideal enclosure walls and three PEC straps across the feedline"
         )
+    if n_data != 4:
+        record["data_qubit_count"] = n_data
+        record["gds_top_cell"] = f"QPU{n_data}_{readout_topology.upper()}_DIE"
+        path = "one shared feedline" if shared else "dedicated feedlines"
+        record["assumptions"]["readout"] = f"{n_data} open-ended half-wave CPW resonators on {path}"
+        if shared:
+            record["assumptions"]["ground_return"] = (
+                f"coplanar ground segments bonded by ideal enclosure walls and {len(bridges)} PEC straps"
+            )
     return record, sheets
 
 
@@ -317,8 +352,9 @@ def _mesh_design(design, sheets, path, refinement):
     import gmsh
 
     legacy = design["schema"] == LEGACY_DESIGN_SCHEMA
+    n_data = design.get("data_qubit_count", 4)
     if refinement in ALL_LADDER_MESHES:
-        settings = ladder_mesh_settings(refinement, legacy=legacy)
+        settings = ladder_mesh_settings(refinement, legacy=legacy, n_data=n_data)
         edge_size, volume_size = settings["conductor_edge_mm"], settings["bulk_mm"]
         near_edge, influence = settings["near_edge_mm"], settings["influence_mm"]
         samples, maximum_tetrahedra = settings["samples_per_curve"], settings["maximum_tetrahedra"]
@@ -326,7 +362,7 @@ def _mesh_design(design, sheets, path, refinement):
         scale = {"coarse": 1.0, "fine": 0.72}[refinement]
         sizes = (0.030, 0.65, 0.090) if legacy else (0.014, 0.42, 0.070)
         edge_size, volume_size, influence = (scale * size for size in sizes)
-        near_edge, samples, maximum_tetrahedra = 0, 30, 300_000
+        near_edge, samples, maximum_tetrahedra = 0, 30, max(300_000, 75_000*n_data)
     x0, y0, z0, x1, y1, z1 = design["enclosure_mm"]
     gmsh.initialize()
     try:
@@ -502,22 +538,22 @@ def _frequency_grids(frequency_grids):
 
 def prepare_design(output, *, refinement="coarse", frequency_grids=None, electrostatic_order=2,
                    electrostatic_full_assembly=False, legacy=False, readout_topology="dedicated",
-                   readout_frequencies_GHz=None, drive_gap_um=None):
+                   readout_frequencies_GHz=None, drive_gap_um=None, n_data=4):
     """Mesh a frozen geometry, write fresh Palace inputs, and record their SHA-256 hashes."""
     if refinement not in ("coarse", "fine", *ALL_LADDER_MESHES):
         raise ValueError(f"Unknown mesh refinement {refinement!r}")
     if type(electrostatic_order) is not int or electrostatic_order not in (1, 2):
         raise ValueError("Electrostatic order must be 1 or 2")
     train, holdout = _frequency_grids(frequency_grids)
-    design, sheets = four_qubit_design(legacy=legacy, readout_topology=readout_topology,
-                                      readout_frequencies_GHz=readout_frequencies_GHz, drive_gap_um=drive_gap_um)
+    design, sheets = chain_design(n_data, legacy=legacy, readout_topology=readout_topology,
+                                  readout_frequencies_GHz=readout_frequencies_GHz, drive_gap_um=drive_gap_um)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=False)
     atomic_json(output / "design.json", design)
     groups, materials, cells = _mesh_design(design, sheets, output / "mesh.msh", refinement)
-    configs = _configs(design, groups, materials, 12 if legacy else 24, train, holdout)
+    configs = _configs(design, groups, materials, 12 if legacy else 6*n_data, train, holdout)
     _electrostatic_options(configs["electrostatic"], refinement, electrostatic_order, electrostatic_full_assembly)
-    settings = ladder_mesh_settings(refinement, legacy=legacy) if refinement in ALL_LADDER_MESHES else None
+    settings = ladder_mesh_settings(refinement, legacy=legacy, n_data=n_data) if refinement in ALL_LADDER_MESHES else None
     return _write_field_inputs(output, design, configs, groups, materials, cells, refinement, settings=settings)
 
 

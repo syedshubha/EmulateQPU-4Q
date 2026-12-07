@@ -7,6 +7,7 @@ import operator
 import re
 
 from ._engine.model import _real
+from ._engine.program import MAX_PROGRAM_OPERATIONS
 from .gates import LOGICAL_ARITY
 
 _IDENTIFIER = r'[A-Za-z_][A-Za-z_0-9]*'
@@ -132,8 +133,8 @@ def parse_qasm(source, data_labels):
                     raise ValueError('Wrong operand count for ' + gate)
                 extra = {'angle_rad': _angle(parameter)} if expects_angle else {}
                 operations += [{'gate': gate, 'qubits': list(qubits), **extra} for qubits in _broadcast(gate, groups)]
-        if len(operations) > 64:
-            raise ValueError('OpenQASM expands beyond 64 instructions')
+        if len(operations) > MAX_PROGRAM_OPERATIONS:
+            raise ValueError(f'OpenQASM expands beyond {MAX_PROGRAM_OPERATIONS} instructions')
     if not qregs:
         raise ValueError('OpenQASM circuit must declare a quantum register')
     return operations
@@ -187,6 +188,6 @@ def parse_iqm(circuit, data_labels, *, mapping=None):
             ]
         else:
             raise ValueError('Unsupported IQM instruction: ' + str(name))
-        if len(operations) > 64:
-            raise ValueError('IQM circuit expands beyond 64 instructions')
+        if len(operations) > MAX_PROGRAM_OPERATIONS:
+            raise ValueError(f'IQM circuit expands beyond {MAX_PROGRAM_OPERATIONS} instructions')
     return operations

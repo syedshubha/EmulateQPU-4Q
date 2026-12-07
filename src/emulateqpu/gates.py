@@ -10,6 +10,7 @@ import numpy as np
 
 from .contracts import bind_calibration, calibration_binding, validate_request
 from ._engine.model import _real, digest
+from ._engine.program import MAX_PROGRAM_OPERATIONS
 
 GATE_LIBRARY_SCHEMA = 'emulateqpu.gate-library.v1'
 PRIMITIVES = {'x': 1, 'sx': 1, 'cz': 2, 'rz': 1}
@@ -124,8 +125,8 @@ def compile_gates(template, library, instructions, *, initial_bits=None):
     computational = encoding['labels']
     if encoding['kind'] != 'dressed' or len(computational) != 2**len(labels):
         raise ValueError('Gate compilation requires the complete dressed computational encoding')
-    if not isinstance(instructions, list) or len(instructions) > 64:
-        raise ValueError('A logical circuit must have at most 64 instructions')
+    if not isinstance(instructions, list) or len(instructions) > MAX_PROGRAM_OPERATIONS:
+        raise ValueError(f'A logical circuit must have at most {MAX_PROGRAM_OPERATIONS} instructions')
     U = np.eye(len(computational), dtype=complex)
     ops, measurement, used = [], [], {}
     clock = 0.
@@ -202,13 +203,12 @@ def compile_gates(template, library, instructions, *, initial_bits=None):
             ops.append({'op': 'virtual_z', 'qubit': q, 'angle_rad': angle})
     if measurement:
         qs, destinations = map(list, zip(*measurement))
-        basis = 'dressed_computational' if len(qs) == len(labels) else 'local_levels'
         ops.append({'op': 'measure', 'key': 'bits:' + ','.join(destinations), 'qubits': qs,
-                    'instrument': {'model': 'ideal_projective', 'basis': basis}})
+                    'instrument': {'model': 'ideal_projective', 'basis': 'dressed_computational'}})
     if not ops:
         ops.append({'op': 'wait', 'duration_ns': 0.})
-    if len(ops) > 64:
-        raise ValueError('Lowered program exceeds 64 operations')
+    if len(ops) > MAX_PROGRAM_OPERATIONS:
+        raise ValueError(f'Lowered program exceeds {MAX_PROGRAM_OPERATIONS} operations')
     request.pop('schedule', None)
     request['measurement'] = None
     request['calibration'] = None

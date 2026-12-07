@@ -220,6 +220,18 @@ class EngineContracts(unittest.TestCase):
         expected = propagate_states(model, explicit, model.encoding, carrier_time_offset_ns=4.2)
         np.testing.assert_allclose(actual['final'], expected['final'], atol=3e-12, rtol=0.)
 
+    def test_programs_can_exceed_the_old_operation_limit(self):
+        ops = [{'op': 'virtual_z', 'qubit': 'q0', 'angle_rad': .01} for _ in range(80)]
+        request = example_request()
+        request.pop('schedule')
+        request['measurement'] = None
+        request['program'] = {'operations': ops}
+        plan_request(request)
+        result = run_program(self.model, request['program'])
+        self.assertTrue(result['complete'])
+        self.assertEqual(result['next_stage'], len(ops))
+        self.assertAlmostEqual(result['branches'][0].frame[0], -.8)
+
     def test_split_carrier_clock_matches_uninterrupted(self):
         pulse = dict(mode='q0', start_ns=0., duration_ns=2., amplitude_GHz=.012,
                      frequency_GHz=4.7, phase_rad=.41, envelope='square')

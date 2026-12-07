@@ -24,7 +24,7 @@ def basis_dimension(dimensions, cap=None, exempt=()):
     return sum(counts)*factor
 
 
-def _carrier_work(operations: list[dict[str, Any]]) -> CarrierWork:
+def _carrier_work(operations: list[dict[str, Any]], *, local_caps: bool = True) -> CarrierWork:
     """Estimate DOP853 work for one propagated block per driven stage."""
     import numpy as np
     from scipy.integrate import DOP853
@@ -51,9 +51,19 @@ def _carrier_work(operations: list[dict[str, Any]]) -> CarrierWork:
         # The carrier-resolved chain engine caps steps at 1/(16*f). A floor
         # avoids an off-by-one overestimate when a product is near an integer.
         steps_per_ns = carrier * CARRIER_STEPS_PER_CYCLE
-        intervals = np.diff(integration_boundaries(schedule))
-        segmented_steps = int(np.maximum(1, np.floor(intervals * steps_per_ns)).sum())
-        steps = max(segmented_steps, math.floor(duration * steps_per_ns))
+        edges = integration_boundaries(schedule)
+        if local_caps and schedule.get('drives'):
+            windows = _drive_windows(schedule)
+            steps = 0
+            for lo, hi in zip(edges[:-1], edges[1:]):
+                active = [f for start, end, f in windows if start < hi and end > lo]
+                local_carrier = max(active, default=0.)
+                if active or schedule.get('flux'):
+                    steps += max(1, math.floor((hi-lo)*local_carrier*CARRIER_STEPS_PER_CYCLE))
+            steps = max(1, steps)
+        else:
+            segmented_steps = int(np.maximum(1, np.floor(np.diff(edges) * steps_per_ns)).sum())
+            steps = max(segmented_steps, math.floor(duration * steps_per_ns))
         max_step = min(duration, 1 / steps_per_ns) if carrier > 0 else duration
         rhs = steps * DOP853.n_stages
         conditional = operation.get('condition') is not None
@@ -67,6 +77,32 @@ def _carrier_work(operations: list[dict[str, Any]]) -> CarrierWork:
         else:
             work['unconditional_rhs_evaluations_floor'] += rhs
     return work
+
+
+def _drive_windows(schedule, cell=None):
+    duration = schedule['duration_ns']
+    windows = []
+    for pulse in schedule.get('drives', []):
+        if not pulse.get('amplitude_GHz', pulse.get('amplitude_uV')):
+            continue
+        if cell is not None and 'line' in pulse and not any(cell['drive_lines'][pulse['line']]):
+            continue
+        start = pulse.get('start_ns', 0.)
+        windows.append((start, start+pulse.get('duration_ns', duration-start), pulse['frequency_GHz']))
+    return windows
+
+
+def _has_long_idle_edge(schedule, cell):
+    from ._engine.evolve import MIN_IDLE_EDGE_NS
+
+    if schedule is None or schedule.get('flux') or not schedule.get('drives'):
+        return False
+    last_end = 0.
+    for start, end, _ in sorted(_drive_windows(schedule, cell)):
+        if start-last_end >= MIN_IDLE_EDGE_NS:
+            return True
+        last_end = max(last_end, end)
+    return schedule['duration_ns']-last_end >= MIN_IDLE_EDGE_NS
 
 
 def plan_request(request: dict[str, Any], profile: dict[str, Any] | None = None,
@@ -182,16 +218,33 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
             readout_workspace=32*density_bytes
         schedules = [op.get('schedule', op.get('concurrent')) for op in operations if op.get('op') in ('evolve', 'measure')]
         can_idle = (any(op.get('op') == 'wait' or op.get('condition') is not None for op in operations)
-                    or any(s is None or not (s.get('drives') or s.get('flux')) for s in schedules))
-        idle_spectral = 32*D*D if can_idle and noise is None and D <= DENSE_ENCODING_LIMIT else 0
+                    or any(s is None or not (s.get('drives') or s.get('flux')) for s in schedules)
+                    or (noise is None and any(_has_long_idle_edge(s, c) for s in schedules)))
+        from ._engine.noise import DENSE_NOISY_IDLE_LIMIT
+
+        idle_spectral = 0
+        idle_sparse = 0
+        if can_idle and readout is None:
+            if noise is None and D <= DENSE_ENCODING_LIMIT:
+                idle_spectral = 32*D*D
+            elif noise is not None and D <= DENSE_NOISY_IDLE_LIMIT:
+                idle_spectral = 56*D*D
+            else:
+                # The sparse idle sampler buffers at most nine times at once.
+                idle_sparse = 16*D*columns*min(9, r['solver']['samples'])
         solver_history = 16*D*maximum_factors*branches*r['solver']['samples']
         noisy_operators = 0
         if noise is not None:
             lifetime_terms = sum(2*dims[labels.index(label)]+1 for label in noise.get('modes', {}))
             flux_terms = sum(2*dims[labels.index(label)]**2 for label in noise.get('flux_noise_Phi0_sqrt_ns', {}))
             noisy_operators = 32*D*(1+lifetime_terms+flux_terms)
+        line_operators = 0
+        if readout is None:
+            n_lines = max((len({pulse['line'] for pulse in s.get('drives', ()) if 'line' in pulse})
+                           for s in schedules if s is not None), default=0)
+            line_operators = 16*D*(sum(dims)+1)*n_lines
         workspace=(24*state+max(dense_encoding,idle_spectral)+branch_state+qnd_response_workspace
-                   +solver_history+noisy_operators+readout_workspace)
+                   +solver_history+noisy_operators+readout_workspace+idle_sparse+line_operators)
         checkpoint_count=len(operations)+sum(op.get('condition') is not None for op in operations)
         request_json_bytes=len(json.dumps(r,allow_nan=False).encode())
         model_export=operator+encoding+8*D*(len(dims)+3)+24*sum(d*d for d in dims)
@@ -208,13 +261,15 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
                    'model_export_bytes':model_export,'checkpoint_count_upper_bound':checkpoint_count,
                    'checkpoint_payload_bytes':checkpoint_payload,'metadata_output_allowance_bytes':metadata_allowance,
                    'branch_factor_columns_upper_bound':maximum_factors,'operator_nnz_upper_estimate':nnz_bound,
-                   'idle_spectral_workspace_bytes':idle_spectral,'propagated_samples_workspace_bytes':solver_history,
+                   'idle_spectral_workspace_bytes':idle_spectral,'idle_sparse_workspace_bytes':idle_sparse,
+                   'propagated_samples_workspace_bytes':solver_history,
+                   'compiled_drive_operator_bytes':line_operators,
                    'trajectory_replicates':trajectories,'bath_operators_bytes':noisy_operators,'saved_samples':r['solver']['samples']}
         if readout is not None:
             estimates.update(readout_joint_dimension=joint_dimension, readout_photon_dimension=photon_dimension,
                              readout_workspace_bytes=readout_workspace)
         if output>r['resources'].get('max_output_mb',1024)*1024**2: raise ValueError('Output estimate exceeds budget')
-        carrier_work = _carrier_work(operations)
+        carrier_work = _carrier_work(operations, local_caps=noise is None and readout is None)
     per=int(peak);aggregate=workers*per
     if per>budget: raise ValueError(f'Preallocation rejection: estimated {per} bytes exceeds {budget} byte worker budget')
     if aggregate_limit is not None and aggregate > aggregate_limit:

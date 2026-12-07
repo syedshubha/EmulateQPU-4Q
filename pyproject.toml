@@ -39,5 +39,8 @@ namespaces = false
 emulateqpu = ["schemas/*.json", "examples/*.json"]
 "emulateqpu._physics" = ["configs/*.json"]
 
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }, { file = "src/**/*.json" }]
+
 [tool.ruff.lint]
 select = ["F"]

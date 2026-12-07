@@ -33,6 +33,7 @@ PROGRAM_SCHEMA = 'emulateqpu.chain.program.v1'
 OPS = ('evolve', 'wait', 'measure', 'virtual_z', 'observe', 'reset')
 MEASUREMENT_TIME_TOLERANCE_NS = 1e-9
 PERSISTENT_READOUT = 'persistent_dispersive'
+MAX_PROGRAM_OPERATIONS = 4096
 
 
 def measurement_interval_ns(operation):
@@ -206,7 +207,9 @@ def compile_program(model, program):
     if set(program)-allowed: raise ValueError('Unknown program fields: '+str(sorted(set(program)-allowed)))
     p = deepcopy(program); p['schema'] = PROGRAM_SCHEMA
     ops = p.get('operations')
-    if not isinstance(ops, list) or not 1 <= len(ops) <= 64: raise ValueError('1..64 operations required')
+    if not isinstance(ops, list) or not 1 <= len(ops) <= MAX_PROGRAM_OPERATIONS:
+        raise ValueError(f'Program needs 1..{MAX_PROGRAM_OPERATIONS} operations')
+
     if 'readout_memory' in p:
         validate_readout_memory_program(model.cell, model.basis.dims, p)
     latency = _real(p.get('feedback_latency_ns', 0.), 'feedback latency', 0., 100000.)

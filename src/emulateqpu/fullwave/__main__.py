@@ -5,7 +5,7 @@ import subprocess
 from pathlib import Path
 
 from ..io import read_json
-from .design import READOUT_TOPOLOGIES, add_planar_design_arguments, four_qubit_design, prepare_design
+from .design import READOUT_TOPOLOGIES, add_planar_design_arguments, chain_design, prepare_design
 from .layout import export_layout
 from .reduction import STAGE_TABLES, qualify_reduction, solve_local, write_mode_overlap, write_native_overlap
 from .response import drive_response, load_model
@@ -20,7 +20,7 @@ def main(argv=None):
     prepare.add_argument("--frequency-grids", type=Path, help="Optional JSON train_GHz and holdout_GHz arrays")
     prepare.add_argument("--legacy", action="store_true", help="Prepare the original q1-only readout design")
     prepare.add_argument("--readout-topology", choices=READOUT_TOPOLOGIES, default="dedicated",
-                         help="Choose four dedicated feedlines or one shared feedline (default: dedicated)")
+                         help="Choose dedicated feedlines or one shared feedline (default: dedicated)")
     add_planar_design_arguments(prepare)
     assembled = commands.add_parser("prepare-assembly", help="Mesh the reference die, carrier and wire bonds")
     assembled.add_argument("output", type=Path)
@@ -51,6 +51,17 @@ def main(argv=None):
     solve.add_argument("--build-manifest", type=Path)
     solve.add_argument("--memory-mb", type=int, default=4096)
     solve.add_argument("--wall-time-s", type=int, default=600)
+    xy_prepare = commands.add_parser("prepare-drive", help="Freeze a mounted XY-only driven study from an assembly case")
+    xy_prepare.add_argument("case", type=Path)
+    xy_prepare.add_argument("output", type=Path)
+    xy_prepare.add_argument("--frequencies-ghz", metavar="GHZ", type=float, nargs="+", required=True)
+    xy_reduce = commands.add_parser("reduce-drive", help="Reduce junction voltages from a completed mounted XY case")
+    xy_reduce.add_argument("case", type=Path)
+    xy_reduce.add_argument("output", type=Path)
+    xy_compare = commands.add_parser("compare-drive", help="Compare mounted XY junction voltages on matched solved samples")
+    xy_compare.add_argument("coarse", type=Path)
+    xy_compare.add_argument("fine", type=Path)
+    xy_compare.add_argument("output", type=Path)
     flux = commands.add_parser("reduce-flux", help="Compare signed loop flux per current across two meshes")
     flux.add_argument("coarse", type=Path)
     flux.add_argument("fine", type=Path)
@@ -91,7 +102,7 @@ def main(argv=None):
             grids = read_json(args.frequency_grids) if args.frequency_grids else None
             result = prepare_design(args.output, refinement=args.refinement, frequency_grids=grids,
                                     legacy=args.legacy, readout_topology=args.readout_topology,
-                                    readout_frequencies_GHz=args.readout_frequencies_ghz, drive_gap_um=args.drive_gap_um)
+                                    readout_frequencies_GHz=args.readout_frequencies_ghz, drive_gap_um=args.drive_gap_um, n_data=args.n_data)
         elif args.command == "prepare-assembly":
             from .assembly import prepare_assembly
 
@@ -103,7 +114,7 @@ def main(argv=None):
                                       flux_transfer=args.flux_transfer)
         elif args.command == "layout":
             if ((args.design or args.hardware) and
-                    (args.readout_frequencies_ghz is not None or args.drive_gap_um is not None)):
+                    (args.readout_frequencies_ghz is not None or args.drive_gap_um is not None or args.n_data != 4)):
                 layout.error("Planar design controls require a generated bare-die layout")
             if args.design:
                 if args.legacy or args.hardware:
@@ -116,7 +127,7 @@ def main(argv=None):
 
                 design = reference_hardware_design(readout_topology=args.readout_topology or "dedicated")
             else:
-                design, _ = four_qubit_design(legacy=args.legacy,
+                design, _ = chain_design(args.n_data, legacy=args.legacy,
                                               readout_topology=args.readout_topology or "dedicated",
                                               readout_frequencies_GHz=args.readout_frequencies_ghz,
                                               drive_gap_um=args.drive_gap_um)
@@ -132,6 +143,18 @@ def main(argv=None):
             result = solve_local(args.case, args.stage, executable=args.executable,
                                  mpi_ranks=args.mpi_ranks, launcher=args.launcher, build_manifest=args.build_manifest,
                                  memory_mb=args.memory_mb, wall_time_s=args.wall_time_s)
+        elif args.command == "prepare-drive":
+            from .drive_transfer import prepare_drive_case
+
+            result = prepare_drive_case(args.case, args.output, args.frequencies_ghz)
+        elif args.command == "reduce-drive":
+            from .drive_transfer import reduce_drive_case
+
+            result = reduce_drive_case(args.case, args.output)
+        elif args.command == "compare-drive":
+            from .drive_transfer import compare_drive_cases
+
+            result = compare_drive_cases(args.coarse, args.fine, args.output)
         elif args.command == "reduce-flux":
             from .flux_transfer import reduce_flux_transfer
 

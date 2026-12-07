@@ -125,7 +125,7 @@ class IsolationTests(unittest.TestCase):
         broken = self.artifact("broken", adjust=lambda model: model["scattering_real"].pop())
         mounted = self.artifact("mounted", assembly=True)
         moved = self.artifact("moved", adjust=lambda model: model["ports"][0]["reference_plane_mm"].__setitem__(0, 1))
-        for artifact, message in ((legacy, "four physically mapped readout channels"), (broken, "Scattering table shape"),
+        for artifact, message in ((legacy, "physically mapped readout channels"), (broken, "Scattering table shape"),
                                   (mounted, "matched 50-ohm reference planes"), (moved, "matched 50-ohm reference planes")):
             with self.subTest(artifact=artifact), self.assertRaisesRegex(ValueError, message):
                 compare_isolation([first, artifact])

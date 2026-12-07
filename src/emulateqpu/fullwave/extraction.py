@@ -11,7 +11,6 @@ from scipy.optimize import least_squares, linear_sum_assignment
 from .._engine.model import build_model, validate_cell
 from ..contracts import example_request, validate_request
 from ..io import atomic_json, file_hash, read_json
-from .design import DATA_QUBITS
 from .flux_transfer import FLUX_TRANSFER_SCHEMA
 from .mesh_study import REPORT_SCHEMA
 from .response import load_model
@@ -208,18 +207,22 @@ def from_extraction(artifact, *, mesh_report=None, flux_transfer=None, line_resp
             identities[name] = file_hash(path)
     request = example_request("four-qubit")
     request["name"] = cell["name"]
-    request["device"].update(cell=cell, geometry={"design_sha256": model["design_sha256"]},
+    labels = cell["mode_labels"]
+    qubits = [q for q, role in zip(labels, cell["mode_roles"], strict=True) if role == "data"]
+    topology = [[left, right] for left, right in zip(labels[:-1], labels[1:], strict=True)]
+    request["device"].update(cell=cell, topology=topology, geometry={"design_sha256": model["design_sha256"]},
                              extraction_identity={"files_sha256": identities, "synthetic": model["synthetic"],
                                                   "electrostatic_mesh_qualified": mesh_report is not None},
                              parameter_origin="assumed" if model["synthetic"] else "extracted")
-    request["model"]["encoding"] = {"kind": "dressed", "labels": ["0000", "1000"]}
-    request["initial"]["labels"] = ["0000"]
+    zero = "0"*len(qubits)
+    request["model"].update(dimensions=[3]*len(labels), encoding={"kind": "dressed", "labels": [zero, "1"+zero[1:]]})
+    request["initial"]["labels"] = [zero]
     request["schedule"] = deepcopy(schedule) if schedule is not None else {"duration_ns": 0., "flux": [], "drives": []}
     request["purpose"] = "Field-derived finite circuit with a simulated idle junction refit"
     if radiative_trajectories is not None:
         rates = 2*np.pi*np.sum(np.abs(model["kappa_signed_GHz"]), axis=1)
         modes = {}
-        for q in DATA_QUBITS:
+        for q in qubits:
             rate = rates[model["mode_ids"].index(junction_indices[q])]
             if rate > 0:
                 modes[q] = {"T1_ns": float(1/rate)}
@@ -241,7 +244,7 @@ def from_extraction(artifact, *, mesh_report=None, flux_transfer=None, line_resp
             request["program"] = _persistent_program(request.pop("schedule"), instrument, persistent_readout_levels, reference)
             request["measurement"] = None
     else:
-        request["measurement"] = {"qubits": list(DATA_QUBITS), "instrument": {"model": "ideal_projective"}}
+        request["measurement"] = {"qubits": qubits, "instrument": {"model": "ideal_projective"}}
     return validate_request(request)
 
 

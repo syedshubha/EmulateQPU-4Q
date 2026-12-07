@@ -50,3 +50,24 @@ def gate_demo_request():
     request['resources'].update(memory_mb=1024, wall_time_s=600)
     request['purpose'] = 'Assumed four-qubit gate demo and coherent calibration template'
     return request
+
+
+def low_zz_demo_request():
+    """Separate assumed baseline with higher idle couplers and tuned direct charging terms."""
+    request = gate_demo_request()
+    request['name'] = 'low-zz-gate-demo'
+    request['purpose'] = 'Assumed four-qubit circuit for a reduced idle-ZZ baseline'
+    cell = request['device']['cell']
+    cell['name'] = 'assumed_four_qubit_low_idle_zz'
+    cell['EJ_idle_GHz'][1::2] = [44.24731013244466, 46.354377611300364, 48.18526839744076]
+    direct = [.0006652754171303285, .0006697566527538904, .0006625110090396744]
+    ec = cell['EC_matrix_GHz']
+    for i, coupling in zip((0, 2, 4), direct):
+        ec[i][i+2] = ec[i+2][i] = coupling
+    cell['provenance'].update(
+        kind='Assumed charge-basis low idle-ZZ baseline',
+        bare_f01_targets_GHz=[4.81, 9.15, 5.27, 9.28, 4.91, 9.41, 5.42],
+        direct_exchange_recipe='Numerically minimize the squared adjacent dressed ZZ on the three-level idle circuit',
+    )
+    cell['provenance'].pop('bare_qubit_coupler_exchange_targets_MHz')
+    return request

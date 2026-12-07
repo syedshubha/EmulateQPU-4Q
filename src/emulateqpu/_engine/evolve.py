@@ -35,6 +35,7 @@ import time
 import numpy as np
 from scipy.constants import elementary_charge, h
 from scipy.integrate import solve_ivp
+from scipy.sparse import csr_matrix
 
 from .model import _real, digest
 from .propagate import delivered_flux, _real_spmm, _eye
@@ -44,6 +45,7 @@ ENVELOPES = ('square', 'cosine', 'flattop', 'gaussian', 'drag', 'sampled')
 FLUX_SHAPES = ('raised_cosine', 'sampled')
 MAX_SAMPLES = 20000
 CARRIER_STEPS_PER_CYCLE = 16
+MIN_IDLE_EDGE_NS = 5.
 VOLTAGE_TO_GHZ_PER_UV = 2 * elementary_charge / h * 1e-15
 
 
@@ -279,6 +281,40 @@ def _microwave_at_time(model, s, t, t0):
     return mw
 
 
+def _compile_microwaves(model, drives):
+    """Combine each physical line's mode couplings before repeated sparse actions."""
+    operators = {}
+    pulses = []
+    labels = model.cell['mode_labels']
+    for drive in drives:
+        if 'line' in drive:
+            key = drive['line']
+            if key not in operators:
+                transfer = model.cell['drive_lines'][key]
+                operators[key] = sum((factor*model.charge_ops[i] for i, factor in enumerate(transfer) if factor),
+                                     start=csr_matrix(model.H.shape)).tocsr()
+            amplitude = drive['amplitude_uV']*VOLTAGE_TO_GHZ_PER_UV
+        else:
+            key = labels.index(drive['mode'])
+            operators[key] = model.charge_ops[key]
+            amplitude = drive['amplitude_GHz']
+        if amplitude != 0. and operators[key].nnz:
+            pulses.append((key, drive, amplitude, 2*np.pi*drive['frequency_GHz']))
+    return tuple(pulses), operators
+
+
+def _microwave_coefficients(pulses, t, t0):
+    from math import cos, sin
+
+    weights = {}
+    for key, d, amplitude, carrier in pulses:
+        in_phase, quadrature = envelope_IQ(d, t)
+        if in_phase or quadrature:
+            phase = carrier*(t+t0)+d['phase_rad']
+            weights[key] = weights.get(key, 0.)+amplitude*(in_phase*cos(phase)+quadrature*sin(phase))
+    return weights
+
+
 def _sampled_knot_indices(*channels):
     """Indices where at least one uniformly sampled channel changes slope."""
     differences = np.diff(np.asarray(channels, dtype=float), axis=1)
@@ -440,6 +476,75 @@ def _idle_states(model, V, times, states):
             states[i, rows] = _real_spmm(vectors, np.exp(-2j*np.pi*t*energies)[:, None]*weights)
 
 
+def _sparse_idle_states(model, V, times, states, rtol, atol):
+    """Use the actual H for large-basis idle action and certify any shortcut."""
+    from scipy.sparse.linalg import expm_multiply
+
+    H = model.H
+    states[0] = V
+    budget = rtol*np.linalg.norm(V, axis=0)+np.sqrt(V.shape[0])*atol
+    pending = np.flatnonzero(np.any(V != 0., axis=0))
+    phase_scale = -2j*np.pi
+    if len(pending) and model.analysis.get('encoding_kind', 'dressed') == 'dressed':
+        modes = model.encoding
+        energies = model.encoded_energies
+        weights = modes.conj().T@V[:, pending]
+        off_span = np.linalg.norm(V[:, pending]-modes@weights, axis=0)
+        residual = np.linalg.norm(H@modes-modes*energies, axis=0)
+        # By Duhamel's formula the state error is bounded by the initial
+        # off-span norm plus the duration times the reconstructed residual.
+        error = off_span+2*np.pi*times[-1]*(residual@abs(weights))
+        within = error <= budget[pending]
+        certified = pending[within]
+        if len(certified):
+            weights = weights[:, within]
+            for i, t in enumerate(times[1:], start=1):
+                states[i][:, certified] = modes@(np.exp(phase_scale*t*energies)[:, None]*weights)
+            pending = pending[~within]
+    if len(pending):
+        initial = V[:, pending]
+        action = H@initial
+        energies = np.sum((initial.conj()*action).real, axis=0)/np.sum(abs(initial)**2, axis=0)
+        residual = 2*np.pi*times[-1]*np.linalg.norm(action-initial*energies, axis=0)
+        within = residual <= budget[pending]
+        certified = pending[within]
+        if len(certified):
+            for i, t in enumerate(times[1:], start=1):
+                states[i][:, certified] = initial[:, within]*np.exp(phase_scale*t*energies[within])
+            pending = pending[~within]
+    if not len(pending):
+        return 'residual-certified sparse spectral idle evolution'
+    left, right = H.nonzero()
+    if not np.any(left != right):
+        for i, t in enumerate(times[1:], start=1):
+            states[i][:, pending] = np.exp(phase_scale*t*H.diagonal())[:, None]*V[:, pending]
+        return 'sparse diagonal idle evolution'
+    for parity in (0, 1):
+        rows = np.flatnonzero(model.basis.parity == parity)
+        columns = pending[np.any(V[rows][:, pending] != 0., axis=0)]
+        if not len(columns):
+            continue
+        generator = phase_scale*H[rows][:, rows].tocsr()
+        trace = generator.diagonal().sum()
+        value = V[np.ix_(rows, columns)]
+        if len(times) == 2:
+            states[1][np.ix_(rows, columns)] = expm_multiply(times[-1]*generator, value, traceA=times[-1]*trace)
+            continue
+        spacing = np.diff(times)
+        if not np.allclose(spacing, spacing[0], rtol=1e-12, atol=1e-12):
+            for i, time_ns in enumerate(times[1:], start=1):
+                states[i][np.ix_(rows, columns)] = expm_multiply(time_ns*generator, value, traceA=time_ns*trace)
+            continue
+        # Limit the transient output array instead of duplicating all samples.
+        for first in range(0, len(times)-1, 8):
+            end = min(first+8, len(times)-1)
+            output = expm_multiply(generator, value, start=0., stop=times[end]-times[first],
+                                   num=end-first+1, traceA=trace)
+            states[np.ix_(np.arange(first+1, end+1), rows, columns)] = output[1:]
+            value = output[-1]
+    return 'parity-block sparse exponential idle evolution'
+
+
 def propagate_states(model, schedule, V, *, rtol=1e-10, atol=1e-12, samples=2, keep_states=False,
                      carrier_time_offset_ns=0., bath=None, rng=None, trajectory_columns=None):
     """Evolve the columns of V (D x r, retained product basis) through a v2 schedule.
@@ -468,10 +573,11 @@ def propagate_states(model, schedule, V, *, rtol=1e-10, atol=1e-12, samples=2, k
     flux_couplers = sorted(flux)
     C = {i: model.cos_ops[i]-model.local[i][2][0, 0]*_eye(model) for i in flux_couplers}
     EJ = model.EJ; EJmax = {i: model.EJmax(i) for i in flux_couplers}
+    pulses, microwave_operators = _compile_microwaves(model, s['drives'])
 
     idle_flux = {i: model.cell['idle_flux_Phi0'][i] for i, _ in bath.flux_losses} if bath is not None else {}
 
-    def active_controls(t):
+    def active_controls(t, microwave_pulses=pulses):
         phi = {}
         shifts = {}
         for i, (idle, group) in flux.items():
@@ -480,7 +586,7 @@ def propagate_states(model, schedule, V, *, rtol=1e-10, atol=1e-12, samples=2, k
                 raise ValueError('Delivered flux leaves |Phi/Phi0| < .47 on '+model.cell['mode_labels'][i])
             phi[i] = value
             shifts[i] = EJmax[i]*cos(pi*value)-EJ[i]
-        return {**idle_flux, **phi} if idle_flux else phi, shifts, _microwave_at_time(model, s, t, t0)
+        return {**idle_flux, **phi} if idle_flux else phi, shifts, _microwave_coefficients(microwave_pulses, t, t0)
 
     def rayleigh(Hb, X):
         nrm = np.sum(np.abs(X)**2, axis=0)
@@ -491,20 +597,28 @@ def propagate_states(model, schedule, V, *, rtol=1e-10, atol=1e-12, samples=2, k
     edges = edges[edges <= T]
     Y = np.zeros((len(times), *V.shape), complex)
     nfev = 0
+    exact_idle_segments = 0
     carrier = max((d['frequency_GHz'] for d in s['drives']), default=0.)
     max_step = min(T, 1/(CARRIER_STEPS_PER_CYCLE*carrier)) if carrier > 0 else T
     if bath is not None:
-        from .noise import evolve_trajectories
+        from .noise import evolve_idle_trajectories, evolve_trajectories
 
         columns = r if trajectory_columns is None else trajectory_columns
         if type(columns) is not int or columns < 1 or r % columns or rng is None:
             raise ValueError('Quantum trajectories need a supplied RNG and complete labelled input blocks')
-        nfev, norm_err, jumps, active = evolve_trajectories(bath, V, Y, times, edges, active_controls, model.H, C,
-            model.charge_ops, columns=columns, rng=rng, rtol=rtol, atol=atol, max_step=max_step)
-        engine = 'full-space DOP853 quantum-jump trajectories'
-    elif not flux and not s['drives'] and model.basis.dimension <= DENSE_ENCODING_LIMIT:
-        _idle_states(model, V, times, Y)
-        engine = 'cached parity-block spectral idle evolution'
+        if not flux and not s['drives']:
+            norm_err, jumps, active, engine = evolve_idle_trajectories(
+                bath, V, Y, times, model.H, model.basis.parity, idle_flux, columns=columns, rng=rng)
+        else:
+            nfev, norm_err, jumps, active = evolve_trajectories(bath, V, Y, times, edges, active_controls, model.H, C,
+                microwave_operators, columns=columns, rng=rng, rtol=rtol, atol=atol, max_step=max_step)
+            engine = 'full-space DOP853 quantum-jump trajectories'
+    elif not flux and not s['drives']:
+        if model.basis.dimension <= DENSE_ENCODING_LIMIT:
+            _idle_states(model, V, times, Y)
+            engine = 'cached parity-block spectral idle evolution'
+        else:
+            engine = _sparse_idle_states(model, V, times, Y, rtol, atol)
     elif not s['drives']:
         blocks = []
         for p in (0, 1):
@@ -533,10 +647,11 @@ def propagate_states(model, schedule, V, *, rtol=1e-10, atol=1e-12, samples=2, k
             for j, c in enumerate(cols): Y[:, rows, c] = out[:, :, j]
         engine = 'parity-block flux-only DOP853 on arbitrary vectors (v2 schedule)'
     else:
-        H = model.H; N = model.charge_ops; E = rayleigh(H, V); shape = V.shape
+        H = model.H; N = microwave_operators; E = rayleigh(H, V); shape = V.shape
+        local_pulses = ()
 
         def rhs(t, y):
-            _, dl, mw = active_controls(t)
+            _, dl, mw = active_controls(t, local_pulses)
             X = y.reshape(shape); Z = _real_spmm(H, X)
             for i, dv in dl.items():
                 if dv: Z -= dv*_real_spmm(C[i], X)
@@ -548,9 +663,29 @@ def propagate_states(model, schedule, V, *, rtol=1e-10, atol=1e-12, samples=2, k
         for lo, hi in zip(edges[:-1], edges[1:]):
             idx = np.flatnonzero((times > lo) & (times <= hi)); req = times[idx]
             ev = req if len(req) and req[-1] == hi else np.r_[req, hi]
-            sol = solve_ivp(rhs, (lo, hi), y, method='DOP853', rtol=rtol, atol=atol, max_step=max_step, t_eval=ev)
-            if not sol.success: raise RuntimeError(sol.message)
-            Y[idx] = sol.y[:, :len(idx)].T.reshape(len(idx), *shape); y = sol.y[:, -1]; nfev += int(sol.nfev)
+            local_pulses = tuple(p for p in pulses if p[1]['start_ns'] < hi
+                                 and p[1]['start_ns']+p[1]['duration_ns'] > lo)
+            local_carrier = max((p[1]['frequency_GHz'] for p in local_pulses), default=0.)
+            step = 1/(CARRIER_STEPS_PER_CYCLE*local_carrier) if local_carrier else np.inf
+            # A long undriven edge can share the same idle action as an
+            # explicit wait. Short uncached gaps still use adaptive steps.
+            cached_idle = hasattr(model, '_idle_spectral_blocks')
+            if not flux and not local_pulses and (cached_idle or hi-lo >= MIN_IDLE_EDGE_NS):
+                steps = np.r_[0., ev-lo]
+                output = np.zeros((len(steps), *shape), complex)
+                if model.basis.dimension <= DENSE_ENCODING_LIMIT:
+                    _idle_states(model, y.reshape(shape), steps, output)
+                else:
+                    _sparse_idle_states(model, y.reshape(shape), steps, output, rtol, atol)
+                exact_idle_segments += 1
+                output = output[1:]*np.exp(2j*np.pi*steps[1:, None, None]*E[None, None, :])
+            else:
+                sol = solve_ivp(rhs, (lo, hi), y, method='DOP853', rtol=rtol, atol=atol, max_step=step, t_eval=ev)
+                if not sol.success: raise RuntimeError(sol.message)
+                output = sol.y.T.reshape(len(ev), *shape)
+                nfev += int(sol.nfev)
+            Y[idx] = output[:len(idx)]
+            y = output[-1].ravel()
         Y *= np.exp(-2j*np.pi*times[:, None, None]*E[None, None, :])
         engine = 'full-space parity-breaking lab-frame DOP853 on arbitrary vectors; no RWA (v2 schedule)'
     if bath is None:
@@ -561,5 +696,7 @@ def propagate_states(model, schedule, V, *, rtol=1e-10, atol=1e-12, samples=2, k
     if bath is not None:
         out['quantum_jumps'] = jumps
         out['trajectory_count'] = active
+    if exact_idle_segments:
+        out['exact_idle_segments'] = exact_idle_segments
     if keep_states: out['states'] = Y
     return out

@@ -1,10 +1,15 @@
 import math
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from emulateqpu.contracts import calibration_binding, validate_request
-from emulateqpu.gate_demo import gate_demo_request
+from emulateqpu._engine import measurement
+from emulateqpu._engine.fixtures import demo_cell
+from emulateqpu._engine.model import build_model, static_zz_MHz
+from emulateqpu.gate_calibration import calibrate_gate, gate_template_from_cell, gate_template_from_request
+from emulateqpu.gate_demo import gate_demo_request, low_zz_demo_request
 from emulateqpu.gate_inputs import parse_iqm, parse_qasm
 from emulateqpu.gates import compile_gates, demo_calibrations
 
@@ -33,6 +38,101 @@ class GateTests(unittest.TestCase):
         self.assertEqual(request['initial']['labels'], ['0000'])
         self.assertEqual(request['program']['operations'][-1]['key'], 'bits:c[0]')
         self.assertEqual(request['program']['operations'][-1]['qubits'], ['q1'])
+        self.assertEqual(request['program']['operations'][-1]['instrument']['basis'], 'dressed_computational')
+
+    def test_partial_measurement_preserves_spectator_coherence_and_labels(self):
+        labels = ['11', '00', '10', '01']
+        model = build_model(demo_cell(), (3, 3, 3), encoding_labels=labels)
+        dressed = (model.encoding[:, 0] + 1j*model.encoding[:, 2]) / math.sqrt(2)
+        outcomes = measurement.ideal_outcomes(model, ['q0'], basis='dressed_computational')
+        projected = dict(measurement.apply_ideal(measurement.pure_branch(dressed, 2), outcomes))
+        self.assertEqual(list(projected), ['1', '0', 'leakage'])
+        np.testing.assert_allclose(projected['1'].density(), np.outer(dressed, dressed.conj()), atol=1e-12)
+        self.assertAlmostEqual(projected['0'].probability(), 0.)
+        raw = np.eye(model.basis.dimension, dtype=complex)[:, -1]
+        leakage = raw-model.encoding @ (model.encoding.conj().T @ raw)
+        leakage /= np.linalg.norm(leakage)
+        projected = dict(measurement.apply_ideal(measurement.pure_branch(leakage, 2), outcomes))
+        self.assertAlmostEqual(projected['leakage'].probability(), 1.)
+        reversed_outcomes = measurement.ideal_outcomes(model, ['q1', 'q0'], basis='dressed_computational')
+        projected = dict(measurement.apply_ideal(measurement.pure_branch(model.encoding[:, 2], 2), reversed_outcomes))
+        self.assertAlmostEqual(projected['01'].probability(), 1.)
+
+    def test_long_qasm_uses_the_program_limit(self):
+        source = 'OPENQASM 3; qubit q;' + 'sx q;'*70
+        request = compile_gates(self.template, self.library, parse_qasm(source, self.labels))
+        self.assertEqual(sum(op['op'] == 'evolve' for op in request['program']['operations']), 70)
+
+    def test_bundled_cz_recharacterization_retains_waveform_and_binding(self):
+        model = build_model(self.template['device']['cell'], (3,)*7, encoding_method='davidson')
+        for source in (row for row in self.library['gates'] if row['gate'] == 'cz'):
+            with (self.subTest(qubits=source['qubits']),
+                  patch('emulateqpu.gate_calibration.build_model', return_value=model),
+                  patch('emulateqpu.gate_calibration._block', return_value=np.eye(16)) as block):
+                template = self.template if source['qubits'] == ['q1', 'q2'] else None
+                result = calibrate_gate('cz', source['qubits'], template=template)
+                row = result['gates'][0]
+                self.assertEqual(row['schedule'], source['schedule'])
+                self.assertEqual(row['pulse_sha256'], source['pulse_sha256'])
+                self.assertEqual(row['metrics']['input_columns'], 16)
+                self.assertEqual(result['binding_sha256'], self.library['binding_sha256'])
+                self.assertEqual(block.call_count, 1)
+
+    def test_generic_voltage_gate_uses_arbitrary_labels_and_target_binding(self):
+        cell = demo_cell()
+        names = dict(zip(cell['mode_labels'], ['left', 'coupling', 'right'], strict=True))
+        cell['mode_labels'] = [names[label] for label in cell['mode_labels']]
+        cell['lines'] = {names[label]: line for label, line in cell['lines'].items()}
+        cell['drive_lines'] = {'left_xy': [-.22, .002, .001]}
+        template = gate_template_from_cell(cell)
+        template['model']['encoding']['labels'] = ['11', '10', '00', '01']
+        library = calibrate_gate('sx', ['left'], template=template, drive_line='left_xy')
+        row = library['gates'][0]
+        drive = row['schedule']['drives'][0]
+        self.assertEqual(drive['line'], 'left_xy')
+        self.assertEqual(drive['phase_reference'], 'left')
+        self.assertGreater(row['metrics']['average_gate_fidelity_unconditional'], .99)
+        request = compile_gates(template, library, [{'gate': 'sx', 'qubits': ['left']}])
+        self.assertEqual(request['initial']['labels'], template['model']['encoding']['labels'])
+
+    def test_generic_cz_fits_declared_current_control(self):
+        cell = self.template['device']['cell']
+        fixture = {**cell, 'mode_labels': ['left', 'mediator', 'right'], 'mode_roles': cell['mode_roles'][:3],
+                   'EC_matrix_GHz': np.asarray(cell['EC_matrix_GHz'])[:3, :3].tolist(),
+                   'EJ_idle_GHz': cell['EJ_idle_GHz'][:3], 'idle_flux_Phi0': cell['idle_flux_Phi0'][:3],
+                   'lines': {'mediator': cell['lines']['c01']}, 'parameter_origin': 'extracted_full_cell'}
+        physical_line = {key: value for key, value in fixture['lines']['mediator'].items() if key != 'gain'}
+        fixture['flux_lines'] = {'bias': {**physical_line, 'transfer_Phi0_per_mA': {'mediator': .25}}}
+        template = gate_template_from_cell(fixture)
+        library = calibrate_gate('cz', ['right', 'left'], template=template, flux_line='bias',
+                                 duration=80., amplitude=.645)
+        row = library['gates'][0]
+        self.assertEqual(row['qubits'], ['left', 'right'])
+        self.assertEqual(row['schedule']['flux'][0]['line'], 'bias')
+        self.assertLess(abs(row['metrics']['conditional_phases']['']['error_from_pi_rad']), 1e-4)
+        self.assertGreater(row['metrics']['average_gate_fidelity_unconditional'], .99)
+
+    def test_selected_extraction_request_is_promoted_with_provenance_and_cap_check(self):
+        source = self.template
+        source['device'].update(parameter_origin='extracted', extraction_identity={'sha256': 'bound-test-source'})
+        source['model'].update(excitation_cap=2, encoding={'kind': 'dressed', 'labels': ['0000', '1000']})
+        source['initial']['labels'] = ['0000']
+        with self.assertRaisesRegex(ValueError, 'Excitation cap 2 excludes dressed inputs'):
+            gate_template_from_request(source)
+        fitted = gate_template_from_request(source, excitation_cap=4)
+        self.assertEqual(fitted['device'], source['device'])
+        self.assertEqual(fitted['model']['dimensions'], source['model']['dimensions'])
+        self.assertEqual(fitted['model']['excitation_cap'], 4)
+        self.assertEqual(len(fitted['initial']['labels']), 16)
+        self.assertEqual(fitted['model']['encoding']['labels'], fitted['initial']['labels'])
+        self.assertEqual(source['model']['excitation_cap'], 2)
+
+    def test_reduced_zz_baseline_has_a_distinct_binding(self):
+        template = low_zz_demo_request()
+        self.assertNotEqual(calibration_binding(template), self.library['binding_sha256'])
+        model = build_model(template['device']['cell'], (3,)*7, encoding_method='davidson')
+        zz = static_zz_MHz(model)
+        self.assertLess(max(abs(zz[f'q{k}-q{k+1}']) for k in range(3)), .001)
 
     def test_unsupported_qasm_and_wrong_model(self):
         with self.assertRaisesRegex(ValueError, 'Unsupported OpenQASM'):

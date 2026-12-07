@@ -85,7 +85,7 @@ class FullwaveTests(unittest.TestCase):
         readout_pairs = {row["qubit"]: frozenset((ports_by_label[row["input_port"]], ports_by_label[row["output_port"]]))
                          for row in channels}
         participation = np.full((len(modes), len(elements)), .005)
-        for index, mode in enumerate(design.MODE_ORDER):
+        for index, mode in enumerate(self.design["mode_order"]):
             group = [i for i, junction in enumerate(self.design["junctions"])
                      if junction.get("mode", junction["label"]) == mode]
             for offset, branch in enumerate(group):
@@ -138,6 +138,26 @@ class FullwaveTests(unittest.TestCase):
                                    "fine_modes": b["modes"].tolist(), "overlap_abs": (.99 * np.eye(size)).tolist(),
                                    "coarse_field_sha256": a["file_sha256"], "fine_field_sha256": b["file_sha256"]})
         return coarse, fine, overlap_path, a, b
+
+    def test_five_data_planar_qualification_and_extraction(self):
+        from emulateqpu.fullwave.extraction import from_extraction
+
+        self.design, _ = design.chain_design(5, readout_topology="shared")
+        self.train = [3., 6., 9., 12.]
+        self.holdout = [4., 7., 11.]
+        coarse, fine, overlap, _, _ = self._inputs()
+        artifact = self.root / "five-data"
+        report = reduction.qualify_reduction(coarse, fine, overlap, artifact, synthetic=True)
+        self.assertTrue(report["passed"], report["checks"])
+        self.assertEqual(len(report["junction_mode_assignments"]), 9)
+        model = response.load_model(artifact)
+        self.assertEqual(model["readout_topology"], "shared")
+        self.assertEqual(len(model["readout_channels"]), 5)
+        request = from_extraction(artifact, allow_synthetic=True)
+        self.assertEqual(request["model"]["dimensions"], [3] * 9)
+        self.assertEqual(request["initial"]["labels"], ["00000"])
+        self.assertEqual(len(request["device"]["topology"]), 8)
+        self.assertIn("drive_q4", request["device"]["cell"]["drive_lines"])
 
     def test_fresh_mesh_and_port_boundaries(self):
         try:

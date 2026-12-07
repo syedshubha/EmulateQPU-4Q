@@ -68,12 +68,17 @@ register indices to data labels in declaration order. It supports local
 `rx`, `ry`, `rz` and adjacent calibrated `cz` and `cx` gates. Terminal
 measurements, barriers, and OpenQASM 3 global delays with explicit time units
 are supported. External includes, custom definitions, and control flow are
-outside this subset. A measurement uses the ideal dressed projectors if the
-program measures all four qubits, and local-level projectors for a subset.
+outside this subset. A measurement uses ideal dressed projectors for any
+subset of the data qubits. Each outcome projects onto
+the sum of the dressed states that agree on the measured bits. This preserves
+coherence within that outcome, including between spectator states. The
+`leakage` outcome projects onto the complement of the complete encoding.
 The key records the bit destinations in the same order as the reported
 outcome, for example `bits:c[0],c[1]`. Programs containing a measurement
 default to the all-zero dressed input. Coherent programs default to a process
-test over all 16 inputs with the compiled ideal unitary as the target.
+test over all 16 demo inputs with the compiled ideal unitary as the target.
+The lowered operation cap is 4096, including virtual-frame updates and
+measurement events.
 [OpenQASM 3.0 built-in instructions](https://openqasm.com/versions/3.0/language/insts.html).
 
 ## Other inputs and model binding
@@ -89,13 +94,99 @@ Use `emulateqpu gates template` and `emulateqpu gates calibrations` to export th
 template and library. Pass both with `--template` and `--calibrations` to use
 a different bound pair. Changing the device or basis invalidates the library.
 Changing a library entry's schedule or output frame invalidates that entry.
-Run `emulateqpu gates calibrate --gate cz --qubits q0 q1 --output fresh-cz.json`
-to fit a new single-entry library. The fit tunes the excursion on the
-ground-spectator conditional phase and then characterizes all inputs. The
-microwave fits use the dressed transition matrix element and pulse area, with
-carrier and frame adjustments from the finite-model response.
+Run `emulateqpu gates calibrate --gate cz --qubits q1 q2 --output fresh-cz.json`
+to recharacterize the exact bundled 85.987605427 ns waveform and output frame
+with a new propagation of all 16 inputs. Use `--refit` to vary the pulse from
+its bundled starting point. The CZ refit tunes the signed excursion for the
+ground-spectator conditional phase at fixed duration. Use `--fit-duration`
+to hold the amplitude fixed and vary the pulse length. Each refit then
+characterizes all inputs and all fixed spectator configurations.
+
+### Fit gates on a supplied circuit
+
+```sh
+uv run --locked emulateqpu gates template --cell electrostatic-cell.json --output chip-gates.json
+uv run --locked emulateqpu gates calibrate --template chip-gates.json --gate sx --qubits q0 \
+  --drive-line drive_q0 --output chip-sx.json
+```
+
+Use a valid experiment template with the complete dressed encoding, or pass
+`--cell` directly to `gates calibrate` to generate that encoding for the
+supplied chain cell. With `--cell`, use `--dimensions` or `--excitation-cap`
+to choose the basis when its size needs an explicit limit. The retained
+basis must include all computational inputs. Calibration binds to the exact
+device and basis. Build the same template again for subsequent compilation.
+
+For an experiment produced by the fullwave `from-extraction` command, promote
+the experiment to a gate template. This keeps the reduced circuit, refitted
+junction parameters, line transfers and source hashes together. It also keeps
+the local dimensions and excitation cap when they admit every dressed input.
+For four data modes the cap must admit at least four excitations, including
+the `1111` input. Raise an insufficient cap explicitly as shown below and
+check basis convergence when retaining driven states.
+
+```sh
+uv run --locked emulateqpu gates template --from-request extracted/experiment.json \
+  --excitation-cap 4 --output fitted-chip-gates.json
+uv run --locked emulateqpu gates calibrate --template fitted-chip-gates.json \
+  --gate sx --qubits q0 --drive-line drive_q0 --output fitted-chip-sx.json
+```
+
+The microwave fitter uses the dressed target transition and its matrix
+element for the declared drive, then numerically adjusts the amplitude at
+the chosen duration. A physical `--drive-line` combines all signed voltage
+transfers. The direct mode control uses a charge-operator coefficient in
+GHz. A CZ refit on a supplied circuit takes `--amplitude` as the signed
+initial command near a feasible conditional-phase crossing. Use
+`--flux-line` with a current in mA, or `--coupler` with a flux excursion in
+\(\Phi_0\). An unambiguous coupler in the declared topology can also supply
+the direct flux control. The solver checks the delivered SQUID branch and the
+achieved conditional phase. For flux lines this includes the applied flux
+on every affected coupler. Inspect the achieved fidelity and leakage on the
+target circuit before composing fitted gates.
+
 The compiler shifts each carrier to the absolute start time and transports the
 calibrated single-qubit phases through the program. Residual spectator
 interactions and phase-dependent carrier effects remain in the simulation.
 Metrics attached to the calibration list refer to individual gates. A run
 computes the achieved fidelity of the entire compiled circuit.
+
+## Reduced idle-ZZ baseline
+
+```sh
+uv run --locked emulateqpu gates template --low-zz --output low-zz-template.json
+```
+
+This assumed baseline sets the idle coupler frequencies to 9.15, 9.28 and
+9.41 GHz and retunes the three direct data-to-data charging terms. The fit
+minimizes adjacent idle ZZ in the three-level-per-mode circuit. A sweep of
+the direct couplings at the original idle frequencies left a residual, so
+the separate baseline includes the increased detuning. Its CZ pulses need
+their own calibration.
+
+| Retained local levels | q0–q1 ZZ (kHz) | q1–q2 ZZ (kHz) | q2–q3 ZZ (kHz) |
+| --- | ---: | ---: | ---: |
+| Original demo, 3 | −57.166 | −57.117 | −36.521 |
+| Reduced idle-ZZ, 3 | −0.086 | −0.093 | −0.108 |
+| Reduced idle-ZZ, 4 | −0.662 | −0.615 | −0.588 |
+| Reduced idle-ZZ, 5 | −0.686 | −0.635 | −0.606 |
+
+Full-basis dense and parity-block sparse idle diagonalization agree within
+0.000001 kHz for the three-level baseline. The higher-level rows use
+overlap-tracked idle eigenstates. Each value fixes the spectator data modes
+in their computational ground states and is a numerically evaluated model
+parameter.
+
+```sh
+uv run --locked python - <<'PY'
+from threadpoolctl import threadpool_limits
+from emulateqpu._engine.model import build_model, static_zz_MHz
+from emulateqpu.gate_demo import low_zz_demo_request
+
+cell = low_zz_demo_request()['device']['cell']
+with threadpool_limits(limits=1):
+    for levels, method in ((3, 'dense'), (3, 'sparse'), (4, 'davidson'), (5, 'davidson')):
+        zz = static_zz_MHz(build_model(cell, (levels,)*7, encoding_method=method))
+        print(levels, method, [1000*zz[f'q{k}-q{k+1}'] for k in range(3)])
+PY
+```

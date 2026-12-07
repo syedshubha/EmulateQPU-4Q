@@ -98,13 +98,17 @@ $E_J/h=14.2$ GHz, the isolated cosine-transmon transition changed from
 
 ## Refined legacy pilot
 
-Pinned Palace v0.18.0 completed the 121,184- and 188,517-tetrahedron
-levels with P2 full assembly and two MPI ranks. Reducing the edge target
-from 8.0 to 5.8 µm changed the terminal capacitance matrix by 5.93% and
-the differential charging-energy matrix by 6.00%. The largest diagonal
-change was 7.50% on `q1`. Its fixed-junction-energy transition shifted
-from 4.202 to 4.362 GHz.
+Pinned Palace v0.18.0 completed all fourteen terminal solves at each level
+with P2 full assembly and two MPI ranks. The 471,271-tetrahedron finest
+level took 362 s with 3.86 GiB observed peak memory.
 
-That interval exceeds all three 2% thresholds. The finest level remains
-pending. Each interval must pass, so the refined ladder remains incomplete
-and unqualified.
+| Interval | Edge targets | Terminal $C$ change | Differential $E_C/h$ change | Largest diagonal change |
+| --- | ---: | ---: | ---: | ---: |
+| 121,184 → 188,517 tetrahedra | 8.0 → 5.8 µm | 5.93% | 6.00% | 7.50% (`q1`) |
+| 188,517 → 471,271 tetrahedra | 5.8 → 4.2 µm | 13.86% | 12.89% | 14.51% (`c01`) |
+
+On the second interval, `q1`'s diagonal charging energy changed by 12.06%.
+Its fixed-junction-energy transition rose from 4.362 to 4.637 GHz
+(+275 MHz). Both intervals exceeded all three 2% thresholds. The report
+records `NOT_CONVERGED` and `electrostatic_mesh_qualified: false`.
+[Report and terminal-capacitance replay](../reproducibility/mesh-ladder/README.md#pinned-refined-p2-study)

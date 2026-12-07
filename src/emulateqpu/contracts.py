@@ -201,7 +201,9 @@ def validate_request(request):
             raise ValueError('Topology edges must join two distinct mode labels')
     light = SimpleNamespace(cell=c, data_modes=tuple(i for i,x in enumerate(c['mode_roles']) if x=='data'),
                             coupler_modes=tuple(i for i,x in enumerate(c['mode_roles']) if x=='coupler'))
-    from emulateqpu._engine.program import PERSISTENT_READOUT, measurement_interval_ns, validate_readout_memory_program
+    from emulateqpu._engine.program import (
+        MAX_PROGRAM_OPERATIONS, PERSISTENT_READOUT, measurement_interval_ns, validate_readout_memory_program,
+    )
     persistent = 'readout_memory' in r.get('program', {})
 
     def check_measurement(op):
@@ -223,8 +225,8 @@ def validate_request(request):
     if 'schedule' in r: validate_schedule_v2(light, r['schedule'])
     if 'program' in r:
         p=r['program']
-        if not isinstance(p.get('operations'),list) or not 1 <= len(p['operations']) <=64:
-            raise ValueError('Program needs 1..64 operations')
+        if not isinstance(p.get('operations'),list) or not 1 <= len(p['operations']) <= MAX_PROGRAM_OPERATIONS:
+            raise ValueError(f'Program needs 1..{MAX_PROGRAM_OPERATIONS} operations')
         if p.get('initial') is not None: raise ValueError('Use request.initial for the program input')
         if set(p)-{'schema','operations','feedback_latency_ns','max_branches','compress_tol','prune_probability',
                    'regions','solver','purpose','readout_memory'}: raise ValueError('Unknown program field')

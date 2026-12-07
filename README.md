@@ -21,7 +21,7 @@ readout linewidths, and hardware calibration remain open.
 
 | Check | Result |
 | --- | --- |
-| Test suite | Unit, integration, and five physics reference checks on Linux, macOS, and Windows in CI |
+| Test suite | Unit, integration, and six physics reference checks on Linux, macOS, and Windows in CI |
 | Transmon spectra against scqubits 4.3.1 | Largest level difference 9 × 10⁻¹⁴ GHz over three EC/EJ pairs |
 | Pulse dynamics against QuTiP 5.3.1 | Largest state-amplitude difference 4 × 10⁻¹² for a driven three-mode model (27 states) |
 | Four-channel pulse-to-IQ benchmark | All 5 checks pass in about 13 s on a 2-vCPU cloud VM; a 7 ns pulse raises q0's \|1⟩ population from 5 × 10⁻⁷ to 0.33 |
@@ -105,6 +105,7 @@ The field workflow documents Gmsh and Palace input generation, matched
 readout-isolation comparisons, mounted assemblies, and static SQUID flux
 extraction. [Field workflow](docs/FULLWAVE.md) ·
 [Layout controls and isolation comparison](docs/FULLWAVE.md#adjust-the-layout-and-compare-isolation) ·
+[Mounted XY junction-voltage transfer](docs/DRIVE_TRANSFER.md) ·
 [Slurm field jobs](docs/HPC.md) · [Hardware references](docs/HARDWARE_REFERENCES.md)
 
 ## Run an experiment from field extraction

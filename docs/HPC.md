@@ -100,6 +100,14 @@ A chain request can carry the following optional `noise` object.
 
 The trajectories evolve through waits, pulses, feedback latency and the interval before the endpoint measurement. Each shot of a multi-input process shares its jumps across all input columns. A finite trajectory ensemble estimates the channel with sampling error and preserves its trace in expectation for each input. A checkpoint rebuilds the same noise stream from the request seed and compiled stage index. To use the Slurm array, create tasks with identical device, program, and bath parameters and a distinct top-level `seed` for each task. Pool unconditional populations and process metrics with weights proportional to each task's initial trajectory count. For a classified measurement, pool each record's probability and its unnormalized conditional state before renormalizing. Use variability across independent seeds to assess sampling error.
 
+The coupled noise reference test compares 384 seeded circuit trajectories
+with a QuTiP master equation built from independent scqubits transmon
+operators and independently assembled bath collapse operators. It drives one
+physical line with signed routing to both data qubits and their coupler and
+checks populations and Ramsey quadratures at two times. The accelerated
+T1, T2, and thermal parameters exercise the transitions over a short test
+window. Run the check with `just reference`.
+
 ### Configure the site profile
 
 Use a circuit profile with the installed Python interpreter and a run directory

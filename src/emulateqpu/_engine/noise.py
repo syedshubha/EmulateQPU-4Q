@@ -1,18 +1,23 @@
 """Explicit local Markov baths for the finite chain's quantum trajectories."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import pi, sin
+from warnings import catch_warnings, simplefilter
 
 import numpy as np
 from scipy.integrate import DOP853
+from scipy.linalg import LinAlgWarning, eig, eigh, get_lapack_funcs, lu_factor, lu_solve
 from scipy.optimize import brentq
-from scipy.sparse import csr_matrix, diags
+from scipy.sparse import csr_matrix, diags, eye
+from scipy.sparse.linalg import expm_multiply
 
 from .model import _real
 from .propagate import _real_spmm
 
 NOISE_MODEL = 'local_markov_trajectories'
+DENSE_NOISY_IDLE_LIMIT = 2400
+DENSE_NOISY_IDLE_BLOCK_LIMIT = 1200
 
 
 def validate_noise(cell, spec):
@@ -76,6 +81,7 @@ class Bath:
     channels: list[Jump]
     static_loss: csr_matrix
     flux_losses: tuple[tuple[int, csr_matrix], ...]
+    idle_cache: tuple | None = field(default=None, init=False, repr=False)
 
 
 def _transition(model, mode, src_level, dst_level, rate):
@@ -221,23 +227,187 @@ def evolve_trajectories(bath, V, Y, times, edges, controls, H, flux_operators, c
                 evaluations += int(solver.nfev)
                 if jumped_here:
                     flux, _, _ = controls(t)
-                    state = y.reshape(shape)
-                    # Keep only scalar weights until a channel has been drawn.
-                    weights = []
-                    for channel in bath.channels:
-                        scale = sin(pi*flux[channel.flux_mode]) if channel.flux_mode is not None else 1.
-                        weights.append(scale*scale*_norm_squared(_real_spmm(channel.operator, state)))
-                    total = sum(weights)
-                    if total <= 0.:
-                        raise RuntimeError('Quantum-jump event has zero collapse probability')
-                    picked = int(rng.choice(len(weights), p=np.asarray(weights)/total))
-                    channel = bath.channels[picked]
-                    jumped = _real_spmm(channel.operator, state).ravel()
-                    y = jumped/np.sqrt(_norm_squared(jumped))
+                    jumped, name = _draw_collapse(bath.channels, y.reshape(shape), flux, rng)
+                    y = jumped.ravel()
                     # Recenter after a jump while retaining phase coherence across input columns.
                     frame_phase *= np.exp(-2j*pi*(t-frame_start)*energies)
                     frame_start = t
                     energies = _reference_energies(H, y.reshape(shape))
-                    counts[channel.name] += 1
+                    counts[name] += 1
                     threshold = rng.random()
     return evaluations, trace_error, counts, active
+
+
+def _draw_collapse(channels, state, flux, rng):
+    # Retain only scalar weights until a channel has been drawn. The channel's
+    # real flux multiplier then cancels in normalization, up to global phase.
+    weights = []
+    for channel in channels:
+        scale = sin(pi*flux[channel.flux_mode]) if channel.flux_mode is not None else 1.
+        weights.append(scale*scale*_norm_squared(_real_spmm(channel.operator, state)))
+    total = sum(weights)
+    if total <= 0.:
+        raise RuntimeError('Quantum-jump event has zero collapse probability')
+    channel = channels[int(rng.choice(len(weights), p=np.asarray(weights)/total))]
+    jumped = _real_spmm(channel.operator, state)
+    return jumped/np.sqrt(_norm_squared(jumped)), channel.name
+
+
+@dataclass
+class _IdleBlock:
+    rows: np.ndarray
+    generator: csr_matrix
+    center: float
+    trace: complex
+    spectrum: np.ndarray | None
+    vectors: np.ndarray | None = None
+    factor: tuple | None = None
+
+    @classmethod
+    def build(cls, rows, generator):
+        block = generator[rows][:, rows].tocsr()
+        center = float(np.mean(block.diagonal().imag))
+        block = block - (1j*center)*eye(len(rows), format='csr')
+        trace = block.diagonal().sum()
+        left, right = block.nonzero()
+        if not np.any(left != right):
+            return cls(rows, block, center, trace, block.diagonal())
+        if generator.shape[0] <= DENSE_NOISY_IDLE_LIMIT and len(rows) <= DENSE_NOISY_IDLE_BLOCK_LIMIT:
+            if not np.any(block.data.real):
+                spectrum, vectors = eigh(block.imag.toarray(), driver='evd')
+                return cls(rows, block, center, trace, 1j*spectrum, vectors)
+            try:
+                spectrum, vectors = eig(block.toarray())
+                with catch_warnings():
+                    simplefilter('error', LinAlgWarning)
+                    factor = lu_factor(vectors, check_finite=False)
+                # A non-Hermitian generator may be defective or nearly so.
+                # Check both the eigenpair residual and the inverse condition
+                # estimate before using any spectral coefficients.
+                gecon = get_lapack_funcs('gecon', (vectors,))
+                rcond, info = gecon(factor[0], np.linalg.norm(vectors, 1))
+                scale = max(1., float(np.max(np.asarray(abs(block).sum(axis=1)).ravel())))
+                residual = np.linalg.norm(block@vectors-vectors*spectrum)/np.linalg.norm(vectors)
+                if (info == 0 and rcond >= 1e-5 and residual <= 1e-12*scale
+                        and np.max(spectrum.real) <= 1e-12*scale):
+                    return cls(rows, block, center, trace, spectrum, vectors, factor)
+            except (np.linalg.LinAlgError, LinAlgWarning):
+                pass  # The sparse action needs no eigenbasis.
+        return cls(rows, block, center, trace, None)
+
+    def prepare(self, state):
+        if self.spectrum is None:
+            def evaluate(duration):
+                value = expm_multiply(duration*self.generator, state, traceA=duration*self.trace)
+                return np.exp(1j*self.center*duration)*value
+
+            return evaluate
+
+        if self.factor is not None:
+            coefficients = lu_solve(self.factor, state, check_finite=False)
+        elif self.vectors is not None:
+            coefficients = self.vectors.T@state
+        else:
+            coefficients = state
+        spectrum = self.spectrum+1j*self.center
+
+        def evaluate(duration):
+            value = np.exp(duration*spectrum)[:, None]*coefficients
+            return value if self.vectors is None else self.vectors@value
+
+        return evaluate
+
+
+def _idle_blocks(bath, H, parity, flux):
+    signature = tuple(sorted(flux.items()))
+    if bath.idle_cache is not None and bath.idle_cache[0] is H and bath.idle_cache[1] == signature:
+        return bath.idle_cache[2]
+    loss = bath.static_loss
+    for i, operator in bath.flux_losses:
+        loss = loss + sin(pi*flux[i])**2*operator
+    generator = (-2j*pi*H-.5*loss).tocsr()
+    left, right = generator.nonzero()
+    if np.any(parity[left] != parity[right]):
+        groups = [np.arange(H.shape[0])]
+    else:
+        groups = [np.flatnonzero(parity == value) for value in (0, 1)]
+    blocks = tuple(_IdleBlock.build(rows, generator) for rows in groups if rows.size)
+    bath.idle_cache = (H, signature, blocks)
+    return blocks
+
+
+class _IdleSegment:
+    """One fixed-generator survival segment, reusable for identical trajectories."""
+
+    def __init__(self, blocks, state):
+        self.state = state
+        self.parts = [(block.rows, block.prepare(local)) for block in blocks
+                      if np.any(local := state[block.rows])]
+        self.endpoint = None
+
+    def evaluate(self, duration):
+        if duration == 0.:
+            return self.state
+        value = np.zeros_like(self.state)
+        for rows, action in self.parts:
+            value[rows] = action(duration)
+        return value
+
+    def final(self, duration):
+        if self.endpoint is None:
+            self.endpoint = self.evaluate(duration)
+        return self.endpoint
+
+
+def evolve_idle_trajectories(bath, V, Y, times, H, parity, flux, *, columns, rng):
+    """Sample MCWF events from the survival norm of a fixed generator.
+
+    A survival threshold and normalized output state belong to each joint
+    process factor. The same event is applied to all its labelled input
+    columns. Observation sample times never consume random draws.
+    """
+    blocks = _idle_blocks(bath, H, parity, flux)
+    counts = {channel.name: 0 for channel in bath.channels}
+    trace_error = 0.
+    active = 0
+    Y[0] = V
+    latest_input = latest_segment = None
+    for start in range(0, V.shape[1], columns):
+        selection = slice(start, start+columns)
+        initial = V[:, selection]
+        mass = _norm_squared(initial)
+        if mass == 0.:
+            continue
+        active += 1
+        if latest_input is None or not np.array_equal(initial, latest_input):
+            latest_input = initial
+            latest_segment = _IdleSegment(blocks, initial/np.sqrt(mass))
+        segment = latest_segment
+        clock = 0.
+        sample = 1
+        threshold = rng.random()
+        while sample < len(times):
+            duration = times[-1]-clock
+            final = segment.final(duration)
+            if _norm_squared(final) <= threshold:
+                offset = brentq(lambda t: _norm_squared(segment.evaluate(t))-threshold,
+                                0., duration, xtol=4.*np.finfo(float).eps)
+                end = clock+offset
+            else:
+                offset = None
+                end = times[-1]
+            while sample < len(times) and times[sample] <= end:
+                value = final if sample == len(times)-1 else segment.evaluate(times[sample]-clock)
+                normalized = value*np.sqrt(mass/_norm_squared(value))
+                Y[sample, :, selection] = normalized
+                trace_error = max(trace_error, abs(_norm_squared(normalized)-mass))
+                sample += 1
+            if offset is None:
+                break
+            jumped, name = _draw_collapse(bath.channels, segment.evaluate(offset), flux, rng)
+            counts[name] += 1
+            segment = _IdleSegment(blocks, jumped)
+            clock = end
+            threshold = rng.random()
+    methods = 'sparse exponential fallback' if any(block.spectrum is None for block in blocks) else 'cached spectrum'
+    return trace_error, counts, active, 'fixed-generator quantum-jump trajectories ('+methods+')'

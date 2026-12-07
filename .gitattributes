@@ -1,2 +1,3 @@
 # Preserve solver-written bytes for the checked capacitance files.
 reproducibility/mesh-ladder/*-terminal-C.csv -text
+reproducibility/mesh-ladder/refined-p2/*-terminal-C.csv -text

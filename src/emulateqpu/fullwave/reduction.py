@@ -10,13 +10,13 @@ from tempfile import TemporaryDirectory
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-from ..chain import linear_chain_cell
+from ..chain import linear_chain_cell, mode_order
 from ..io import atomic_json, digest, file_hash, read_json
 from .assembly import FLUX_TABLES, magnetostatic_config
 from .design import (ASSEMBLY_DESIGN_SCHEMA, ASSEMBLY_PORT_ORDER, DATA_QUBITS, DESIGN_ID, DESIGN_SCHEMA,
                      LEGACY_DESIGN_ID, LEGACY_DESIGN_SCHEMA, LEGACY_PORT_ORDER, MODE_ORDER,
                      PALACE_COMMIT, PALACE_TAG, PORT_ORDER,
-                     SHARED_DESIGN_ID, SHARED_PORT_ORDER, electrostatic_terminals)
+                     SHARED_DESIGN_ID, SHARED_PORT_ORDER, electrostatic_terminals, planar_design_id)
 
 QUALIFICATION_SCHEMA = "emulateqpu.fullwave.qualification.v1"
 MODEL_SCHEMA = "emulateqpu.fullwave.model.v1"
@@ -25,6 +25,7 @@ LOCAL_RUN_SCHEMA = "emulateqpu.fullwave.local-execution.v1"
 STAGE_TABLES = {"electrostatic": ("terminal-C.csv",),
                 "eigenmode": ("eig.csv", "port-EPR.csv", "port-Q.csv", "domain-E.csv"),
                 "driven-train": ("port-S.csv",), "driven-holdout": ("port-S.csv",),
+                "driven-xy": ("port-V.csv",),
                 "magnetostatic": FLUX_TABLES}
 TOLERANCE = {"eigen_backward_error": 1e-7, "mesh_frequency_relative": 1e-3,
              "mesh_mode_overlap_min": .90, "energy_relative": .01,
@@ -81,7 +82,7 @@ def _same_indices(table, name, expected):
 
 def _junction_groups(design):
     modes = [row.get("mode", row["label"]) for row in design["junctions"]]
-    return [[index for index, name in enumerate(modes) if name == mode] for mode in MODE_ORDER]
+    return [[index for index, name in enumerate(modes) if name == mode] for mode in design["mode_order"]]
 
 
 def _assembly_inventory(design, shared):
@@ -120,24 +121,38 @@ def _case(directory, revision):
                   (LEGACY_DESIGN_SCHEMA, LEGACY_DESIGN_ID): LEGACY_PORT_ORDER}.get(identity)
     if assembly and topology is not None and design.get("readout_topology") == topology:
         port_order = ASSEMBLY_PORT_ORDER
+    count = design.get("data_qubit_count", 4)
+    if type(count) is not int or not 2 <= count <= 8 or (count != 4 and identity[0] != DESIGN_SCHEMA):
+        raise ValueError("Invalid data-qubit count for the declared field design")
+    modes = mode_order(count)
+    data_qubits = modes[::2]
+    if count != 4:
+        bare_topology = design.get("readout_topology", "dedicated")
+        shared = bare_topology == "shared"
+        if bare_topology in ("shared", "dedicated") and identity[1] == planar_design_id(count, shared):
+            readout_ports = ("readout_in", "readout_out") if shared else tuple(
+                f"readout_{q}_{side}" for q in data_qubits for side in ("in", "out"))
+            port_order = (*(f"drive_{q}" for q in data_qubits), *readout_ports)
+    islands = design["island_order"]
     if (manifest.get("schema") != "emulateqpu.fullwave.inputs.v1" or manifest.get("refinement") != revision
             or manifest.get("palace") != {"tag": PALACE_TAG, "commit": PALACE_COMMIT}
             or manifest.get("design_sha256") != digest(design)
-            or port_order is None or design.get("mode_order") != list(MODE_ORDER)
+            or port_order is None or design.get("mode_order") != modes
+            or len(islands) != 2*len(modes) or len(set(islands)) != len(islands)
             or [(port["label"], port["port"]) for port in design["ports"]]
                != [(label, number) for number, label in enumerate(port_order, 1)]):
-        raise ValueError("Four-data Palace input identity or ordering differs")
+        raise ValueError("Palace input identity or ordering differs")
     if assembly:
         _assembly_inventory(design, shared)
-    elif [port["label"] for port in design["junctions"]] != list(MODE_ORDER):
-        raise ValueError("Four-data Palace junction ordering differs")
+    elif [port["label"] for port in design["junctions"]] != modes:
+        raise ValueError("Palace junction ordering differs")
     if design["schema"] in (DESIGN_SCHEMA, ASSEMBLY_DESIGN_SCHEMA):
         channels = design["readout_channels"]
         if shared:
             pair = ASSEMBLY_SHARED_PAIR if assembly else ("readout_in", "readout_out")
-            expected_channels = [(qubit, *pair) for qubit in DATA_QUBITS]
+            expected_channels = [(qubit, *pair) for qubit in data_qubits]
         else:
-            expected_channels = [(qubit, f"readout_{qubit}_in", f"readout_{qubit}_out") for qubit in DATA_QUBITS]
+            expected_channels = [(qubit, f"readout_{qubit}_in", f"readout_{qubit}_out") for qubit in data_qubits]
         if [(row["qubit"], row["input_port"], row["output_port"]) for row in channels] != expected_channels:
             raise ValueError("Readout channel order or port mapping differs")
         resonators = {row["resonator"] for row in channels}
@@ -147,7 +162,7 @@ def _case(directory, revision):
             raise ValueError("Readout channels require distinct resonator conductors in the design")
         if (shared and feedlines != {"readout_feedline"}) or (not shared and len(feedlines) != len(channels)):
             raise ValueError("Readout feedline mapping differs")
-        if shared and [row["resonator"] for row in channels] != [f"readout_{qubit}_resonator" for qubit in DATA_QUBITS]:
+        if shared and [row["resonator"] for row in channels] != [f"readout_{qubit}_resonator" for qubit in data_qubits]:
             raise ValueError("Shared readout resonator mapping differs")
     expected = {"design.json", "mesh.msh", "electrostatic.json", "eigenmode.json", "driven-train.json", "driven-holdout.json"}
     if assembly:
@@ -156,6 +171,10 @@ def _case(directory, revision):
         if not assembly:
             raise ValueError("Flux transfer requires an assembled die and carrier")
         expected.add("magnetostatic.json")
+    if "drive_transfer" in manifest:
+        if not assembly:
+            raise ValueError("Driven XY transfer requires a mounted assembly")
+        expected.add("driven-xy.json")
     if set(manifest["files_sha256"]) != expected:
         raise ValueError("Incomplete frozen Palace input inventory")
     for file, expected_hash in manifest["files_sha256"].items():
@@ -176,6 +195,10 @@ def _case(directory, revision):
         raise ValueError("Package assembly source layout hashes differ")
     if "flux_transfer" in design:
         _verify_flux_configuration(directory, design, manifest)
+    if "drive_transfer" in manifest:
+        from .drive_transfer import _verify_drive_configuration
+
+        _verify_drive_configuration(directory, design, manifest)
     return directory, manifest, design
 
 
@@ -218,10 +241,10 @@ def _stage_output(case, manifest, stage, *, synthetic=False):
                            for entry in plan["inputs"])):
             raise ValueError(f"Incomplete or mismatched Slurm outputs for {stage}")
         stages = Path(result["raw_directory"])
-        if stage == "magnetostatic":
-            _field_provenance(stages, FLUX_TABLES, solved_mesh=False, synthetic=False)
+        if stage in ("magnetostatic", "driven-xy"):
+            _field_provenance(stages, STAGE_TABLES[stage], solved_mesh=False, synthetic=False)
             if "logs_sha256" not in result["execution"]:
-                raise ValueError("Magnetostatic Slurm outputs require captured Palace logs")
+                raise ValueError(f"{stage} Slurm outputs require captured Palace logs")
         if "logs_sha256" in result["execution"]:
             preprocessing = _mesh_preprocessing(stages, expected_cells, logs_directory=batch / PALACE_LOG_DIRECTORY)
             if preprocessing["log_sha256"] != result["execution"]["logs_sha256"]:
@@ -587,8 +610,10 @@ def bind_electrostatic(directory, design, *, synthetic=False):
     branches = design["junctions"]
     groups = _junction_groups(design)
     cj = [sum(branches[index]["capacitance_F"] for index in group) * 1e15 for group in groups]
-    ec, coefficients = reduce_islands(capacitance[:count, :count], capacitance[:count, count:], len(MODE_ORDER), cj)
-    cell = linear_chain_cell(4, name=design["design_id"] + "-electrostatic")
+    modes = design["mode_order"]
+    qubits = modes[::2]
+    ec, coefficients = reduce_islands(capacitance[:count, :count], capacitance[:count, count:], len(modes), cj)
+    cell = linear_chain_cell(len(qubits), name=design["design_id"] + "-electrostatic")
     cell.update(parameter_origin="assumed_circuit" if synthetic else "extracted_full_cell", EC_matrix_GHz=ec.tolist(),
                 EJ_idle_GHz=[sum(branches[index]["EJ_GHz"] for index in group) for group in groups],
                 idle_flux_Phi0=[branches[group[0]]["bias_Phi0"] for group in groups],
@@ -597,11 +622,11 @@ def bind_electrostatic(directory, design, *, synthetic=False):
                             else "Palace electrostatic terminated-island comparison"})
     if coefficients.size:
         columns = {row["label"]: values.tolist() for row, values in zip(terminals[count:], coefficients.T, strict=True)}
-        cell["drive_lines"] = {label: columns[label] for label in (f"drive_{q}" for q in DATA_QUBITS)}
+        cell["drive_lines"] = {label: columns[label] for label in (f"drive_{q}" for q in qubits)}
         cell["provenance"]["terminal_to_charge"] = columns
         cell["provenance"]["voltage_transfer_scope"] = "Electrostatic signed coefficients at equipotential terminals"
     if design["schema"] == ASSEMBLY_DESIGN_SCHEMA:
-        cell["provenance"]["junction_capacitance_by_mode_fF"] = dict(zip(MODE_ORDER, cj, strict=True))
+        cell["provenance"]["junction_capacitance_by_mode_fF"] = dict(zip(modes, cj, strict=True))
     return {"cell": cell, "source_sha256": files}
 
 
@@ -629,7 +654,7 @@ def _model(design, fine, train, scattering, qualification):
              "physical_device_validated": False, "synthetic": qualification["synthetic"]}
     if design["schema"] in (DESIGN_SCHEMA, ASSEMBLY_DESIGN_SCHEMA):
         model["readout_channels"] = design["readout_channels"]
-    if design["design_id"] == SHARED_DESIGN_ID:
+    if design.get("readout_topology") == "shared":
         model["readout_topology"] = "shared"
     if design["schema"] == ASSEMBLY_DESIGN_SCHEMA:
         model.update(readout_topology=design["readout_topology"],
@@ -677,13 +702,14 @@ def qualify_reduction(coarse_dir, fine_dir, overlap_path, output, *, synthetic=F
     groups = _junction_groups(design)
     group_participation = np.column_stack([np.abs(fine["participation"][:, group]).sum(axis=1) for group in groups])
     junctions, mode_indices = linear_sum_assignment(group_participation.T, maximize=True)
-    assignments = [{"junction": MODE_ORDER[j], "mode_id": int(fine["modes"][m]),
+    mode_labels = design["mode_order"]
+    assignments = [{"junction": mode_labels[j], "mode_id": int(fine["modes"][m]),
                     "frequency_GHz": float(fine["frequency_GHz"][m]),
                     "participation_abs": float(group_participation[m, j])} for j, m in zip(junctions, mode_indices)]
     if design["schema"] == ASSEMBLY_DESIGN_SCHEMA:
         for assignment, index in zip(assignments, junctions, strict=True):
             assignment["junction_branches"] = [design["junctions"][j]["label"] for j in groups[index]]
-    checks["junction_modes_covered"] = len(assignments) == len(MODE_ORDER) and all(
+    checks["junction_modes_covered"] = len(assignments) == len(mode_labels) and all(
         item["participation_abs"] >= .1 and train[0] < item["frequency_GHz"] < train[-1] for item in assignments
     )
     baseline = bind_electrostatic(_stage_output(fine_path, fine_manifest, "electrostatic", synthetic=synthetic),
