@@ -346,7 +346,7 @@
   "design_sha256": "2298c0b55dc8ae278ab1a043ca8e993438f8faf6b287d335fd4ab532dc2a4729",
   "electrostatic_mesh_qualified": false,
   "plan_sha256": "e669d6d6e118ec4f210e3240dcb01923590aaa4536700a6e9924c1ae84d215f5",
-  "raw_report_sha256": "65221c886665a93a051e775a7885daa7a25191cd65a054d17ccbd2696b35ee02",
+  "raw_report_sha256": "8efb4c71d804194cb6e13b0801642ac9457eadb92b847f5f1ae7ff687bfac691",
   "reference_study_sha256": "872fe2a07c3eb8be2380c160c89a87a3a22aae26d9440e8749bef31ca3bcf415",
   "runs": {
     "ladder-axis-bulk": {
@@ -409,7 +409,7 @@
         "samples_per_curve": 500
       },
       "mesh_sha256": "a733df60c3d6a6347b634a2dd78515baeee6f0887998afdee3ecb57bfcd7399f",
-      "reason": "Missing Palace execution record",
+      "reason": "WALL_TIME_LIMIT",
       "status": "INCOMPLETE",
       "tetrahedra": 285855
     },

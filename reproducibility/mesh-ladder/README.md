@@ -66,5 +66,7 @@ using the retained 471,271-tetrahedron fine case.
 The bulk step contributed 79% of the q1 frequency change along this path,
 and moved all seven modes by +196 to +251 MHz. The subsequent edge step
 moved them by +35 to +57 MHz. These comparisons diagnose the studied
-settings and leave the electrostatic mesh unqualified.
+settings and leave the electrostatic mesh unqualified. The reverse-order
+case at the medium bulk setting reached its 600 s wall limit, so the
+four-case interaction estimate remains incomplete.
 [Axis evidence](refined-axes/axis-evidence.json)
