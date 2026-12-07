@@ -115,13 +115,19 @@ assignment requires each encoded state to carry over half of its bare row's
 weight and pass the orthogonality check. Ambiguous assignments use the
 shift-invert search. Long idle segments can cache up to 128 low-energy modes
 per parity, in addition to the encoded modes. The solver bounds the
-spectral error using the full Hamiltonian's eigenvector residuals. When
-the remaining amplitude exceeds the available budget, the solver tries
-a Krylov expansion of that remainder alone. It integrates the squared
-residual of the proposed phase expansion over the idle interval to bound
-the error at every requested sample. Each accepted correction shares the
-original state error budget with the cached spectral expansion. Columns
-whose corrections fail the bound use the full sparse exponential.
+spectral error using the full Hamiltonian's eigenvector residuals. If
+defects in occupied dressed modes consume more than half the error budget,
+the solver can refine the largest contributors in a cache dedicated to idle
+evolution. When the remaining amplitude exceeds the available budget, the
+solver tries a Krylov expansion of that remainder. It integrates the squared
+residual of the proposed phase expansion to bound the error at every requested
+sample. If the full-interval error bound exceeds its allowance, the solver
+can restart the correction on shorter segments and allocate the allowance
+in proportion to segment duration. Unitary propagation preserves the bound
+on the error carried forward from earlier segments. Columns whose corrections
+fail the bound use the full sparse exponential. For a long idle, the solver
+logs the fallback before evaluating it, including the duration, state count,
+number of affected columns, and tolerances.
 
 For large noisy idle, the cached basis instead uses up to 64 complex-energy
 modes per generator block. The contractive no-jump evolution gives a
@@ -149,6 +155,12 @@ The idle took 17.5 s at `rtol=1e-10` with an empty cache. The results
 agreed within `8.11e-14` and `1.75e-12` in state norm with a reference
 using dressed eigenphases and a full sparse exponential for all undressed
 amplitudes.
+
+With the saved Gaussian post-pulse state and a warm low-energy cache, a
+1 µs idle took 0.13 s at `rtol=1e-8` and 2.51 s at `rtol=1e-10` in a local
+run with `atol=1e-12`. Both runs passed the residual test. At the tighter
+tolerance, the idle refinement reduced the defect from the dominant dressed
+modes enough to leave room for the Krylov correction.
 
 ### Configure the site profile
 

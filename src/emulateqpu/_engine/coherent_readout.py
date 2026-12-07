@@ -1,6 +1,7 @@
 """Conditional coherent fields for a dressed-diagonal dispersive model."""
 from __future__ import annotations
 
+from itertools import product
 from math import pi, sqrt
 from time import perf_counter
 
@@ -10,8 +11,8 @@ from scipy.integrate import solve_ivp
 from . import measurement as ms
 from .evolve import (CARRIER_STEPS_PER_CYCLE, _compile_microwaves, _microwave_coefficients,
                      integration_boundaries, validate_schedule_v2)
-from .model import digest
-from .readout_memory import validate_drives
+from .model import digest, extend_dressed_encoding
+from .readout_memory import spectator_sectors, validate_drives
 
 
 def _decay_integral(rate, duration):
@@ -48,13 +49,34 @@ class CoherentReadout:
             raise ValueError('Coherent dressed readout needs a dressed encoding')
         self.model = model
         self.spec = spec
-        self.encoding = model.encoding
-        self.dressed_labels = tuple(model.analysis.get('encoding_labels') or
-                                   (''.join(map(str, bits)) for bits in np.ndindex((2,)*len(model.data_modes))))
+        computational_labels = tuple(model.analysis.get('encoding_labels') or
+                                     (''.join(bits) for bits in product('01', repeat=len(model.data_modes))))
         self.labels = tuple(pole['name'] for pole in spec['poles'])
         self.kappa = np.array([pole['energy_decay_per_ns'] for pole in spec['poles']])
+        self.spectators = spec.get('spectator_gates')
+        self.encoding = model.encoding
+        self.energies = model.encoded_energies
+        self.added_spectator_labels = ()
+        sectors = ()
+        if self.spectators is not None:
+            positions, sectors = spectator_sectors(model.cell, computational_labels, self.spectators['qubits'],
+                                                    model.basis.cap)
+            added, added_sectors = [], []
+            representatives = dict(zip(sectors, computational_labels, strict=True))
+            leakage_levels = [levels for levels in product('012', repeat=len(positions)) if '2' in levels]
+            for sector, label in representatives.items():
+                chars = list(label)
+                for levels in leakage_levels:
+                    for position, level in zip(positions, levels, strict=True):
+                        chars[position] = level
+                    added.append(''.join(chars))
+                    added_sectors.append(sector)
+            self.added_spectator_labels = tuple(added)
+            self.encoding, self.energies = extend_dressed_encoding(model, self.added_spectator_labels)
+            sectors += tuple(added_sectors)
+        self.dressed_labels = computational_labels + self.added_spectator_labels
         local = np.zeros((model.basis.dimension, len(self.labels)))
-        for i, pole in enumerate(spec['poles']):
+        for i, pole in enumerate(self.spec['poles']):
             for qubit, shifts in pole['dispersive_shifts_MHz'].items():
                 mode = model.cell['mode_labels'].index(qubit)
                 local[:, i] += np.asarray(shifts)[model.basis.states[:, mode]]
@@ -62,21 +84,16 @@ class CoherentReadout:
         mean = weights.T @ local
         self.shift_residual_MHz = np.sqrt(np.maximum(0., weights.T @ (local**2)-mean**2))
         self.shift_MHz = mean
-        self.spectators = spec.get('spectator_gates')
         shift = (2*pi*1e-3)*mean
         pointer = shift.copy()
         if self.spectators is not None:
-            data = [model.cell['mode_labels'][i] for i in model.data_modes]
-            spectator_positions = {data.index(q) for q in self.spectators['qubits']}
-            keys = [''.join(bit for i, bit in enumerate(label) if i not in spectator_positions)
-                    for label in self.dressed_labels]
-            sectors = np.array([int(key or '0', 2) for key in keys])
+            sectors = np.array(sectors)
             for value in np.unique(sectors):
                 rows = sectors == value
-                if np.count_nonzero(rows) != 2 ** len(spectator_positions):
-                    raise ValueError('Dressed encoding must include all spectator bit values in each readout sector')
                 pointer[rows] = .5*(shift[rows].max(axis=0) + shift[rows].min(axis=0))
-            self.same_sector = sectors[:, None] == sectors[None, :]
+            # Every group has one pointer shift per pole. Equal shifts give
+            # identical field and bath histories from vacuum.
+            self.same_pointer = np.all(pointer[:, None, :] == pointer[None, :, :], axis=2)
         self.pointer_shift_MHz = pointer/(2*pi*1e-3)
         self.stark_gradient = shift-pointer
         self.z = self.kappa/2 + 1j*pointer
@@ -257,7 +274,7 @@ class CoherentReadout:
             residual = action-self.encoding @ matrix
             gram = residual.conj().T @ residual
             external[key] = np.sqrt(max(0., np.linalg.eigvalsh(gram)[-1]))
-            projected[key] = np.where(self.same_sector, matrix, 0.)
+            projected[key] = np.where(self.same_pointer, matrix, 0.)
             cross_sector[key] = np.linalg.norm(matrix-projected[key], ord=2)
         omitted = outside = 0.
         for key, pulse, amplitude, _ in pulses:
@@ -268,7 +285,7 @@ class CoherentReadout:
 
     def _spectator_evolve(self, coordinates, controls, duration, t0, field, drive_time, detuning, rtol, atol):
         schedule, pulses, projected, _, _ = controls
-        energy = (2*pi*self.model.encoded_energies)[:, None]
+        energy = (2*pi*self.energies)[:, None]
 
         def derivative(t, flat):
             rotating = np.exp(-1j*energy*t)*flat.reshape(coordinates.shape)
@@ -348,7 +365,7 @@ class CoherentReadout:
             integrated += self._ringdown(duration-drive_time)
         self._factor = None
         stark_phase = np.sum(self.stark_gradient*integrated, axis=1)
-        energy_phase = np.exp(-1j*(2*pi*self.model.encoded_energies*duration + stark_phase))
+        energy_phase = np.exp(-1j*(2*pi*self.energies*duration + stark_phase))
         events = []
         for branch, control in zip(branches, controls, strict=True):
             previous_mass = branch.probability()
@@ -391,5 +408,6 @@ class CoherentReadout:
                     discarded_shift_rms_MHz=self.shift_residual_MHz.tolist())
         if self.spectators is not None:
             result.update(spectator_gates=self.spectators, pointer_shift_MHz=self.pointer_shift_MHz.tolist(),
-                          spectator_stark_shift_MHz=(self.stark_gradient/(2*pi*1e-3)).tolist())
+                          spectator_stark_shift_MHz=(self.stark_gradient/(2*pi*1e-3)).tolist(),
+                          added_spectator_labels=list(self.added_spectator_labels))
         return result

@@ -84,9 +84,60 @@ class IdleAccelerationTests(unittest.TestCase):
                     expected = expm(-2j*np.pi*t*H)@initial
                     self.assertLess(np.linalg.norm(state-expected), rtol+np.sqrt(len(initial))*1e-12)
             with patch('emulateqpu._engine.evolve.IDLE_KRYLOV_RANKS', (1,)):
-                fallback = propagate_states(model, {'duration_ns': 100.}, initial)
+                with self.assertLogs('emulateqpu._engine.evolve', level='WARNING') as messages:
+                    fallback = propagate_states(model, {'duration_ns': 100.}, initial)
+        self.assertIn('expm_multiply for 1 of 1 columns (27 states, 100 ns', messages.output[0])
         self.assertIn('sparse exponential idle', fallback['engine'])
         np.testing.assert_allclose(fallback['final'], expm(-200j*np.pi*H)@initial, atol=3e-12)
+
+    def test_long_idle_restarts_the_residual_and_certifies_intermediate_samples(self):
+        model = build_model(linear_chain_cell(2), (3, 3, 3))
+        model.analysis['encoding_kind'] = 'bare'
+        dimension = model.basis.dimension
+        rng = np.random.default_rng(19)
+        vectors = np.zeros((dimension, dimension))
+        energies = np.empty(dimension)
+        weights = np.zeros((dimension, 1), complex)
+        for parity in (0, 1):
+            rows = np.flatnonzero(model.basis.parity == parity)
+            vectors[np.ix_(rows, rows)], _ = np.linalg.qr(rng.normal(size=(len(rows), len(rows))))
+            energies[rows] = 5.+parity+np.linspace(0., .01, len(rows))
+            weights[rows[0]] = 1./np.sqrt(2.)
+            weights[rows[2:], 0] = 3e-8*np.exp(1j*rng.normal(size=len(rows)-2))
+        model.H = csr_matrix((vectors*energies)@vectors.T)
+        initial = vectors@weights
+        with threadpool_limits(1), patch('emulateqpu._engine.model.DENSE_ENCODING_LIMIT', 2), patch(
+                'emulateqpu._engine.evolve.LOW_ENERGY_IDLE_RANK', 2), patch(
+                'emulateqpu._engine.evolve.IDLE_KRYLOV_RANKS', (8,)), patch(
+                'scipy.sparse.linalg.expm_multiply', side_effect=AssertionError('unexpected sparse fallback')):
+            with self.assertLogs('emulateqpu._engine.evolve', level='INFO') as messages:
+                result = propagate_states(model, {'duration_ns': 1000.}, initial, samples=11, keep_states=True)
+        self.assertIn('Krylov corrections', result['engine'])
+        self.assertIn('segments per parity', messages.output[0])
+        budget = 1e-10*np.linalg.norm(initial)+np.sqrt(dimension)*1e-12
+        for t, sample in zip(result['times_ns'], result['states'], strict=True):
+            expected = vectors@(np.exp(-2j*np.pi*t*energies)[:, None]*weights)
+            self.assertLess(np.linalg.norm(sample-expected), budget)
+
+    def test_long_idle_refines_an_occupied_dressed_mode_in_its_private_cache(self):
+        model = build_model(linear_chain_cell(2), (3, 3, 3))
+        energies, vectors = eigh(model.H.toarray())
+        ground_parity = model.basis.parity == 0
+        even = np.flatnonzero(np.linalg.norm(vectors[ground_parity], axis=0) > .99)
+        ground, excitation = even[:2]
+        initial = (vectors[:, ground]+1e-4j*vectors[:, excitation])[:, None]
+        model.encoding[:, 0] += 1e-12*vectors[:, excitation]
+        original_encoding = model.encoding.copy()
+        with threadpool_limits(1), patch('emulateqpu._engine.model.DENSE_ENCODING_LIMIT', 2), patch(
+                'scipy.sparse.linalg.expm_multiply', side_effect=AssertionError('unexpected sparse fallback')):
+            result = propagate_states(model, {'duration_ns': 1000.}, initial, samples=5, keep_states=True)
+        self.assertIn('spectral idle', result['engine'])
+        self.assertIn(0, model._idle_refined_dressed_modes)
+        np.testing.assert_array_equal(model.encoding, original_encoding)
+        budget = 1e-10*np.linalg.norm(initial)+np.sqrt(len(initial))*1e-12
+        for t, sample in zip(result['times_ns'], result['states'], strict=True):
+            expected = vectors@(np.exp(-2j*np.pi*t*energies)[:, None]*(vectors.T@initial))
+            self.assertLess(np.linalg.norm(sample-expected), budget)
 
     def test_fixed_noisy_idle_uses_only_a_certified_low_energy_subset(self):
         rng = np.random.default_rng(80)

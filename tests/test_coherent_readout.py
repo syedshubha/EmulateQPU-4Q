@@ -1,19 +1,20 @@
 """Coherent persistent readout phase, carryover, and labelled-input checks."""
 from copy import deepcopy
-from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
 import numpy as np
-from scipy.sparse import diags
 from threadpoolctl import threadpool_limits
 
 from emulateqpu._engine.evolve import propagate_states
+from emulateqpu._engine.measurement import process_blocks
 from emulateqpu._engine.model import build_model
 from emulateqpu._engine.program import run_program
-from emulateqpu.api import load_result, resume_request, run_request
+from emulateqpu.api import load_model, load_result, resume_request, run_request
 from emulateqpu.contracts import example_request, validate_request
+from emulateqpu.gate_demo import gate_demo_request
+from emulateqpu.gates import demo_calibrations
 from emulateqpu.planner import plan_request
 
 
@@ -110,26 +111,57 @@ class CoherentReadoutTests(unittest.TestCase):
             inputs = whole['readout']['branch_input_photons'][0]
             self.assertNotAlmostEqual(inputs[0]['r_aux'], inputs[1]['r_aux'], places=7)
 
-    def test_uncapped_four_qubit_program_drives_two_poles_for_all_inputs(self):
-        request = example_request('four-qubit')
-        labels = [''.join(bits) for bits in product('01', repeat=4)]
-        request['model'].update(excitation_cap=None, encoding={'kind': 'dressed', 'labels': labels})
-        request['initial']['labels'] = labels
+    def test_uncapped_four_qubit_program_drives_two_poles_and_drag_spectator(self):
+        request = gate_demo_request()
+        labels = request['initial']['labels']
         request.pop('schedule')
-        request['measurement'] = None
+        gate = next(row for row in demo_calibrations()['gates'] if row['gate'] == 'x' and row['qubits'] == ['q1'])
+        schedule = gate['schedule']
         poles = _poles()
-        poles[1]['dispersive_shifts_MHz'] = {'q0': [0., -1., -2.], 'q1': [0., 7., 14.]}
-        request['program'] = dict(readout_memory=dict(representation='coherent_dressed', poles=poles),
-                                  operations=_paired_windows(.11))
+        poles[1]['dispersive_shifts_MHz'] = {'q0': [0., -1., -2.], 'q1': [0., .3, .6]}
+        operations = _paired_windows(.11)
+        operations[0]['concurrent'] = schedule
+        operations[0]['instrument'].update(duration_ns=schedule['duration_ns'], drive_duration_ns=22.)
+        request['program'] = dict(readout_memory=dict(representation='coherent_dressed', poles=poles,
+                                                       spectator_gates=dict(qubits=['q1'], max_omitted_action=1.)),
+                                  operations=operations)
         plan = plan_request(request)
         self.assertEqual(plan['dimension'], 2187)
         self.assertEqual(plan['state_columns'], 16)
+        self.assertEqual(plan['estimates']['readout_dressed_states'], 24)
         self.assertNotIn('readout_joint_dimension', plan['estimates'])
+        capped_request = deepcopy(request)
+        capped_request['model']['excitation_cap'] = 4
+        with self.assertRaisesRegex(ValueError, 'cap excludes required spectator level-2 states'):
+            plan_request(capped_request)
+        isolated_gate = deepcopy(request['program'])
+        isolated_gate['operations'] = isolated_gate['operations'][:1]
+        for pole in isolated_gate['readout_memory']['poles']:
+            pole['dispersive_shifts_MHz'] = {}
         with TemporaryDirectory() as directory:
-            result = run_request(request, Path(directory) / 'run')
+            output = Path(directory) / 'run'
+            result = run_request(request, output)
+            model = load_model(output)
+            _, branches = load_result(output)
+            with threadpool_limits(limits=1):
+                reference = propagate_states(model, schedule, model.encoding[:, :1], rtol=1e-8, atol=1e-10)['final']
+                flipped = model.encoding[:, labels.index('0100')].conj()
+                population = sum(abs(flipped @ block[:, 0])**2 for block in process_blocks(branches[0]))
+                isolated = run_program(model, isolated_gate, process_inputs=model.encoding)
+                retention = sum(np.linalg.norm(model.encoding.conj().T @ block)**2
+                                for block in process_blocks(isolated['branches'][0]))
+        self.assertAlmostEqual(1. - retention/len(labels), gate['metrics']['mean_leakage'], delta=1e-7)
+        event = isolated['trace'][0]['evolution'][0]['spectator_gate_approximation']
+        self.assertEqual(event['inter_sector_microwave_action_bound'], 0.)
+        self.assertAlmostEqual(population, abs(flipped @ reference[:, 0])**2, delta=4e-4)
         self.assertEqual(result['status'], 'PASS')
-        self.assertEqual(result['readout']['basis']['circuit_dimension'], 2187)
+        basis = result['readout']['basis']
+        self.assertEqual(basis['circuit_dimension'], 2187)
+        self.assertEqual(basis['dressed_labels'], labels + basis['added_spectator_labels'])
+        self.assertEqual(basis['added_spectator_labels'], [label[:1] + '2' + label[2:] for label in labels if label[1] == '0'])
         self.assertEqual(result['readout']['input_labels'], labels)
+        self.assertGreater(result['summary']['mean_dressed_computational_leakage'], 5e-9)
+        self.assertLess(result['summary']['mean_dressed_computational_leakage'], 2e-5)
         carryover = result['observations'][0]['branches'][0]['readout_input_photons']
         self.assertEqual(len(carryover), 16)
         self.assertTrue(all(values['r_q0'] > .001 and values['r_aux'] > .001 for values in carryover))
@@ -184,10 +216,6 @@ class CoherentReadoutTests(unittest.TestCase):
         cell.update(mode_labels=['q0', 'q1'], mode_roles=['data', 'data'], EC_matrix_GHz=[[.24, 0.], [0., .26]],
                     EJ_idle_GHz=[16., 18.], idle_flux_Phi0=[0., 0.])
         model = build_model(cell, [3, 3])
-        # Use a closed microwave doublet to compare just the photon/Stark
-        # approximation against the finite-Fock propagation.
-        doublet = diags((model.basis.states[:, 1] < 2).astype(float))
-        model.charge_ops[1] = (doublet@model.charge_ops[1]@doublet).tocsr()
         approximate = _spectator_program(model)
         exact = deepcopy(approximate)
         exact['readout_memory'] = {'poles': [{**exact['readout_memory']['poles'][0], 'levels': 6}]}
@@ -199,6 +227,9 @@ class CoherentReadoutTests(unittest.TestCase):
             reference = run_program(model, exact)
             no_shift = run_program(model, zero_stark)
         measured = actual['branches'][0].density()
+        leaked = model.basis.states[:, 1] == 2
+        self.assertGreater(np.sum(np.diag(measured).real[leaked]), 1e-4)
+        self.assertEqual(actual['readout_basis']['added_spectator_labels'], ['02', '12'])
         np.testing.assert_allclose(resumed['branches'][0].density(), measured, rtol=0., atol=1e-13)
         difference = measured-reference['branches'][0].density()
         without_stark = no_shift['branches'][0].density()-reference['branches'][0].density()

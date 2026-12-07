@@ -435,6 +435,21 @@ def dressed_encoding(H, basis, comp_rows, method='auto', candidates=8):
     return enc, vals[cols], dict(method='parity-block shift-invert eigsh, union assignment', candidates=int(len(vals)))
 
 
+def extend_dressed_encoding(model, labels):
+    """Attach dressed states while preserving the original computational columns and phases."""
+    added_rows = _computational_rows(model.basis, model.data_modes, labels)
+    rows = np.r_[model.comp_rows, added_rows]
+    vectors, energies, _ = dressed_encoding(model.H, model.basis, rows)
+    size = len(model.comp_rows)
+    encoding = np.column_stack((model.encoding, vectors[:, size:]))
+    energies = np.r_[model.encoded_energies, energies[size:]]
+    gram = np.max(abs(encoding.conj().T @ encoding - np.eye(len(rows))))
+    residual = np.max(abs(model.H @ encoding - encoding*energies))
+    if gram > 1e-9 or residual > 1e-8:
+        raise ValueError('Could not attach orthogonal dressed spectator level-2 states to the computational encoding')
+    return encoding, energies
+
+
 def build_model(cell, dims, cap=None, encoding_method='auto', cap_exempt=(), *, encoding_labels=None, encoding_kind='dressed'):
     c = validate_cell(cell)
     roles = c['mode_roles']; m = len(roles)

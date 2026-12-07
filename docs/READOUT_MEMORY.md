@@ -118,9 +118,9 @@ photons per labelled input, in request order. `readout_states.npz` contains
 The result lists those axes and the RMS shift operator residual omitted by the
 dressed-diagonal approximation for each state and pole.
 
-Apply circuit pulses before the first persistent window. At that window the
-solver checks each factor column for amplitude outside the selected dressed
-subspace. `projection_amplitude_tolerance` defaults to $10^{-3}$ to admit
+Apply unrestricted circuit pulses before the first persistent window. At that
+window the solver checks each factor column for amplitude outside the selected
+dressed subspace. `projection_amplitude_tolerance` defaults to $10^{-3}$ to admit
 small leakage from a preparation pulse. The result records the removed
 amplitude and discarded input trace. The projected branch stays
 subnormalized. Select a tighter tolerance to enforce a smaller projection.
@@ -140,11 +140,16 @@ To enable weakly coupled spectator gates, add the following field inside
 
 Use the ordinary `concurrent` schedule on a persistent measure operation
 to run microwaves during its tone, or an `evolve` schedule between
-windows to run them while the poles decay. The selected dressed encoding
-must contain every spectator bit value in each retained combination of
-the remaining bits. Set the budget for the required approximation error
-in each operation. A larger bound permits stronger fields and longer
-windows.
+windows to run them while the poles decay. Each retained combination of
+non-spectator bits needs all computational spectator bit combinations.
+Within each such sector, the solver adds dressed states with each declared
+spectator in levels 0, 1, or 2, including joint level-2 occupations when
+there is more than one spectator. The excitation cap must admit the added
+states. For four data qubits and one spectator, the readout basis grows
+from 16 to 24 states. The input labels, computational measurement projectors,
+and leakage metrics use the declared computational encoding. The readout
+result lists the expanded `dressed_labels` in saved-state order and identifies
+the `added_spectator_labels`.
 
 The model groups dressed states by the fixed non-spectator bits. Each
 group sees a pole at the midpoint of that group's projected dispersive
@@ -155,21 +160,33 @@ difference between its own shift and the group's midpoint, in angular
 frequency units. The absolute microwave carrier and program phase frame
 are used throughout the gate.
 
-Each operation reports an upper bound on the action of the discarded
-inter-group microwave matrix and the discarded photon fluctuations in the
-displaced vacuum. For the latter the instantaneous coupling magnitude is
+Each operation reports an upper bound on the action of discarded microwave
+couplings between groups with distinct pole shifts, plus discarded photon
+fluctuations in the displaced vacuum. Groups with identical pole shifts
+share the same fields and their couplings are retained. For photon
+fluctuations, the instantaneous coupling magnitude is
 bounded by $\sum_p \max_s |\delta\chi_{s,p}|\max_s |\alpha_{s,p}|$. A run
 rejects a stage when their sum, `in_encoding_omitted_action_bound`,
 exceeds `max_omitted_action`. This is a bound within the dressed-diagonal
 dispersive model. The projected microwave also omits drive-induced
-excursions outside the declared encoding, including virtual higher
-levels that can affect the gate phase. The separate,
-`out_of_encoding_microwave_action_bound` diagnostic integrates a
-conservative operator-norm bound on that coupling. It can be large for
-an off-resonant drive that leaves little leakage and is outside the
-configured action budget. Use finite-Fock evolution for
-those transitions, concurrent flux controls, local-level projectors
-during readout, circuit noise, or measurement-induced transitions.
+excursions outside the expanded readout basis. The separate diagnostic
+`out_of_encoding_microwave_action_bound` integrates a conservative
+operator-norm bound on coupling to those states. Off-resonant drives can
+give a large bound even when little population leaves the encoding. Use
+finite-Fock evolution to include those transitions, concurrent flux controls,
+local-level projectors during readout, circuit noise, or measurement-induced
+transitions.
+
+For the bundled 24 ns DRAG X on `q1`, a check over all 16 computational
+inputs drives two poles with zero dispersive shifts to isolate microwave
+truncation. The 24-state calculation gives an average squared overlap of
+0.9999863 between its computational output and the projected 2,187-state
+circuit output. The `0000` to `0100` probability is 0.999912 and the mean
+computational leakage is $6.81\times10^{-6}$. The full circuit gives 0.999914 and
+$6.85\times10^{-6}$ for those last two quantities. The computational-only
+projection gives 0.99582 overlap and 0.994466 flip probability. A separate
+two-tone regression uses nonzero shifts to check the flip probability and
+photon carryover during persistent readout.
 
 ## Interpret transitions and truncation
 

@@ -147,6 +147,18 @@ def validate_spectator_schedule(cell, config, schedule):
             raise ValueError('Coherent readout microwave drive must target a declared spectator qubit')
 
 
+def spectator_sectors(cell, labels, qubits, excitation_cap):
+    """Return the spectator positions and fixed non-spectator bits for each label."""
+    data = [name for name, role in zip(cell['mode_labels'], cell['mode_roles'], strict=True) if role == 'data']
+    positions = tuple(i for i, q in enumerate(data) if q in qubits)
+    keys = tuple(''.join(bit for i, bit in enumerate(label) if i not in positions) for label in labels)
+    if len(labels) != len(set(keys)) * 2 ** len(positions):
+        raise ValueError('Dressed encoding must include all spectator bit values in each readout sector')
+    if excitation_cap is not None and max(key.count('1') for key in keys) + 2*len(positions) > excitation_cap:
+        raise ValueError('Excitation cap excludes required spectator level-2 states for coherent readout')
+    return positions, keys
+
+
 def validate_drives(spec, drives):
     """Validate incident readout tones specified in the pole's rotating frame."""
     if drives is None:

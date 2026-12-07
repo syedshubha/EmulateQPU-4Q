@@ -142,12 +142,17 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
         if r.get('measurement') is not None: operations=[*operations,{'op':'measure',**r['measurement']}]
         readout = r.get('program', {}).get('readout_memory')
         coherent_readout = False
+        readout_columns = enc_columns
         photon_dimension = 1
         if readout is not None:
-            from ._engine.readout_memory import COHERENT_DRESSED, MAX_JOINT_DIMENSION
+            from ._engine.readout_memory import COHERENT_DRESSED, MAX_JOINT_DIMENSION, spectator_sectors
 
             coherent_readout = readout.get('representation') == COHERENT_DRESSED
-            if not coherent_readout:
+            if coherent_readout and 'spectator_gates' in readout:
+                positions, sectors = spectator_sectors(c, m['encoding']['labels'], readout['spectator_gates']['qubits'],
+                                                        m['excitation_cap'])
+                readout_columns = len(set(sectors)) * 3 ** len(positions)
+            elif not coherent_readout:
                 photon_dimension = math.prod(pole['levels'] for pole in readout['poles'])
                 joint_dimension = D*photon_dimension
                 if joint_dimension > MAX_JOINT_DIMENSION:
@@ -216,8 +221,8 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
         branch_state=branches*max(factor_bytes*4,state*4)
         readout_workspace=0
         if coherent_readout:
-            coherent_payload=16*(enc_columns**2 + enc_columns*counts['cavity'])
-            coherent_factors=maximum_factors*enc_columns
+            coherent_payload=16*(readout_columns**2 + readout_columns*counts['cavity'])
+            coherent_factors=maximum_factors*readout_columns
             coherent_branch=16*(D*coherent_factors + coherent_factors**2)
             # Materialization holds the temporary Kraus blocks and stacked
             # branch together. Checkpoints carry only the base plus kernel.
@@ -225,7 +230,9 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
             if 'spectator_gates' in readout:
                 control_count=max((len((op.get('schedule', op.get('concurrent')) or {}).get('drives', ()))
                                    for op in operations), default=0)
-                readout_workspace+=64*D*enc_columns+16*branches*control_count*enc_columns**2
+                # Include the augmented eigenvectors, candidate storage for
+                # their sparse assignment, and the projected controls.
+                readout_workspace+=192*D*readout_columns+16*branches*control_count*readout_columns**2
         elif readout is not None:
             density_bytes=16*joint_dimension**2
             branch_state=max(branch_state, branches*4*density_bytes)
@@ -258,6 +265,9 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
                     cached_ritz = 8*D*min(rank, largest_parity)
                     krylov_peak = 16*(D+2*largest_parity)*krylov_rank+128*krylov_rank**2
                     idle_spectral = max(idle_spectral, cached_ritz+krylov_peak)
+                    if m['encoding']['kind'] == 'dressed':
+                        # Idle-specific refined eigenvectors and their merged basis.
+                        idle_spectral += 24*D*enc_columns
                 # The sparse idle sampler buffers at most nine times at once.
                 idle_sparse = 16*D*columns*min(9, r['solver']['samples'])
         solver_history = 16*D*maximum_factors*branches*r['solver']['samples']
@@ -296,7 +306,7 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
                    'compiled_drive_operator_bytes':line_operators,
                    'trajectory_replicates':trajectories,'bath_operators_bytes':noisy_operators,'saved_samples':r['solver']['samples']}
         if coherent_readout:
-            estimates.update(readout_dressed_states=enc_columns, readout_workspace_bytes=readout_workspace)
+            estimates.update(readout_dressed_states=readout_columns, readout_workspace_bytes=readout_workspace)
         elif readout is not None:
             estimates.update(readout_joint_dimension=joint_dimension, readout_photon_dimension=photon_dimension,
                              readout_workspace_bytes=readout_workspace)
