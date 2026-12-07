@@ -95,3 +95,16 @@ both solver configurations, mesh counts, and capacitance tables. [Mesh screen ev
 The largest P2 diagonal change was on `q1`. With the design's fixed
 $E_J/h=14.2$ GHz, the isolated cosine-transmon transition changed from
 4.041 to 4.202 GHz (+161 MHz) between those two meshes.
+
+## Refined legacy pilot
+
+Pinned Palace v0.18.0 completed the 121,184- and 188,517-tetrahedron
+levels with P2 full assembly and two MPI ranks. Reducing the edge target
+from 8.0 to 5.8 µm changed the terminal capacitance matrix by 5.93% and
+the differential charging-energy matrix by 6.00%. The largest diagonal
+change was 7.50% on `q1`. Its fixed-junction-energy transition shifted
+from 4.202 to 4.362 GHz.
+
+That interval exceeds all three 2% thresholds. The finest level remains
+pending. Each interval must pass, so the refined ladder remains incomplete
+and unqualified.
