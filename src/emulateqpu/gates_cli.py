@@ -34,6 +34,7 @@ def add_parser(commands):
             command.add_argument('--excitation-cap', type=int, help='Optional excitation cap for the supplied circuit')
         if name == 'calibrations':
             command.add_argument('--low-zz-cz', action='store_true', help='Export the quiet q0–q1 CZ calibration')
+            command.add_argument('--excitation-cap', type=int, help='Quiet CZ basis when using --low-zz-cz')
         elif name == 'calibrate':
             command.add_argument('--refit', action='store_true', help='Fit a new pulse starting from the bundled parameters')
             command.add_argument('--duration-ns', type=float, help='Pulse duration or seed with --fit-duration')
@@ -72,15 +73,17 @@ def run_command(args):
             from .gate_calibration import gate_template_from_request
 
             template = gate_template_from_request(read_json(args.from_request), excitation_cap=args.excitation_cap)
+        elif args.gates_command == 'template' and args.low_zz_cz:
+            if args.dimensions is not None:
+                raise ValueError('The quiet CZ template fixes the local dimensions')
+            cap = 6 if args.excitation_cap is None else args.excitation_cap
+            template = low_zz_cz_request(excitation_cap=cap)
         elif args.dimensions is not None or args.excitation_cap is not None:
             raise ValueError('Basis overrides require --cell or --from-request')
     if args.gates_command == 'template':
-        if args.low_zz_cz:
-            value = low_zz_cz_request()
-        else:
-            value = low_zz_demo_request() if args.low_zz else (template or gate_demo_request())
+        value = low_zz_demo_request() if args.low_zz else (template or gate_demo_request())
     elif args.gates_command == 'calibrations':
-        value = demo_calibrations(low_zz_cz=args.low_zz_cz)
+        value = demo_calibrations(low_zz_cz=args.low_zz_cz, excitation_cap=args.excitation_cap)
     elif args.gates_command in ('demo', 'calibrate'):
         count = 2 if args.gate == 'cz' else 1
         if args.gates_command == 'calibrate':

@@ -1,0 +1,114 @@
+{
+  "binding_sha256": "a13763ff0753c3085b9f3c963fd9366ed15bcb1932f6a62ab5b20b06d55ef4ff",
+  "data_labels": [
+    "q0",
+    "q1",
+    "q2",
+    "q3"
+  ],
+  "gates": [
+    {
+      "gate": "cz",
+      "metrics": {
+        "full_space_endpoint_replay": {
+          "cap7_conditional_phases": {
+            "00": {
+              "error_from_pi_rad": 2.1033332753962032e-05,
+              "theta_rad": -3.141571620257039
+            },
+            "11": {
+              "error_from_pi_rad": -0.013620880969178462,
+              "theta_rad": 3.1279717726206147
+            }
+          },
+          "conditional_phases": {
+            "00": {
+              "error_from_pi_rad": 2.7258696942556572e-05,
+              "theta_rad": -3.1415653948928512
+            },
+            "11": {
+              "error_from_pi_rad": -1.3090730431652986e-05,
+              "theta_rad": 3.1415795628593615
+            }
+          },
+          "input_columns": 8,
+          "mean_leakage": 4.544111512207183e-05,
+          "spectator_qubits": [
+            "q2",
+            "q3"
+          ],
+          "spectator_states": [
+            "00",
+            "11"
+          ],
+          "waveform_sha256": "f9eca8ade40fb4178f15d48a6e2bd420768e141647ac9c4006b1c26827ec3fa4",
+          "worst_input_leakage": 0.00011143946463709753
+        },
+        "projected_all_input_replay": {
+          "average_gate_fidelity_unconditional": 0.9999544327819466,
+          "conditional_phase_delta_to_cap9_rad": {
+            "00": -6.568701138576216e-10,
+            "01": 7.2026174180450644e-06,
+            "10": 7.475127802969439e-06,
+            "11": -6.027627056592879e-06
+          },
+          "conditional_phases": {
+            "00": {
+              "error_from_pi_rad": 2.7004615070570076e-05,
+              "theta_rad": -3.1415656489747232
+            },
+            "01": {
+              "error_from_pi_rad": 5.728021568419242e-06,
+              "theta_rad": -3.1415869255682254
+            },
+            "10": {
+              "error_from_pi_rad": -3.213851180605687e-05,
+              "theta_rad": 3.141560515077987
+            },
+            "11": {
+              "error_from_pi_rad": -9.965658001487297e-06,
+              "theta_rad": 3.1415826879317916
+            }
+          },
+          "input_columns": 16,
+          "max_absolute_phase_difference_vs_full_space_endpoints_rad": 3.1250724302344063e-06,
+          "mean_leakage": 4.5441269474366663e-05,
+          "method": "Dressed input and 104 low-energy eigenvectors at four points along the excursion in each parity",
+          "retained_vectors_per_parity": [
+            415,
+            416
+          ],
+          "worst_input_leakage": 0.00011144303855714632
+        }
+      },
+      "output_phases_rad": [
+        2.017178814887915,
+        -2.990549969760196,
+        2.683443488355451,
+        2.1927346748316534
+      ],
+      "pulse_sha256": "9a531ab51b807e6d49044cbbeb0976dea049cdefac4398df8d821bbfe898b34e",
+      "qubits": [
+        "q0",
+        "q1"
+      ],
+      "schedule": {
+        "duration_ns": 145.51,
+        "flux": [
+          {
+            "amplitude_Phi0": 0.284,
+            "coupler": "c01"
+          }
+        ]
+      }
+    }
+  ],
+  "idle_frequencies_GHz": [
+    4.803323707145504,
+    5.255755212557923,
+    4.897071793998058,
+    5.413037010773387
+  ],
+  "schema": "emulateqpu.gate-library.v1",
+  "source": "Assumed quiet q0\u2013q1 candidate retargeted at cap 8 with full-space endpoint and projected all-input evidence"
+}

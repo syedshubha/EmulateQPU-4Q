@@ -16,8 +16,16 @@ GATE_LIBRARY_SCHEMA = 'emulateqpu.gate-library.v1'
 PRIMITIVES = {'x': 1, 'sx': 1, 'cz': 2, 'rz': 1}
 
 
-def demo_calibrations(*, low_zz_cz=False):
-    filename = 'low_zz_cz_calibration.json' if low_zz_cz else 'gate_demo_calibrations.json'
+def demo_calibrations(*, low_zz_cz=False, excitation_cap=None):
+    filename = 'gate_demo_calibrations.json'
+    if low_zz_cz:
+        if excitation_cap not in (None, 6, 8) or (
+            excitation_cap is not None and type(excitation_cap) is not int
+        ):
+            raise ValueError('Quiet CZ libraries support an excitation cap of 6 or 8')
+        filename = 'low_zz_cz_cap8_calibration.json' if excitation_cap == 8 else 'low_zz_cz_calibration.json'
+    elif excitation_cap is not None:
+        raise ValueError('A calibration excitation cap requires --low-zz-cz')
     return json.loads(files('emulateqpu').joinpath('examples', filename).read_text(encoding='utf-8'))
 
 

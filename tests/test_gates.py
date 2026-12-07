@@ -156,6 +156,28 @@ class GateTests(unittest.TestCase):
         self.assertEqual(result['gates'][0]['pulse_sha256'], source['pulse_sha256'])
         self.assertEqual(block.call_count, 1)
 
+    def test_quiet_cap8_candidate_binds_its_basis_and_preserves_evidence_scope(self):
+        template = low_zz_cz_request(excitation_cap=8)
+        candidate = demo_calibrations(low_zz_cz=True, excitation_cap=8)
+        gate, = candidate['gates']
+        circuit = [{'gate': 'cz', 'qubits': ['q0', 'q1']}]
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            compile_gates(low_zz_cz_request(), candidate, circuit)
+        replay = compile_gates(template, candidate, circuit)
+        plan = plan_request(replay)
+        self.assertEqual((plan['dimension'], plan['state_columns']), (21096, 16))
+        self.assertEqual(calibration_binding(replay), candidate['binding_sha256'])
+        self.assertEqual(gate['schedule']['duration_ns'], 145.51)
+        exact = gate['metrics']['full_space_endpoint_replay']
+        projected = gate['metrics']['projected_all_input_replay']
+        self.assertEqual((exact['input_columns'], projected['input_columns']), (8, 16))
+        self.assertEqual(exact['spectator_states'], ['00', '11'])
+        self.assertLess(abs(exact['conditional_phases']['11']['error_from_pi_rad']), .002)
+        self.assertGreater(abs(exact['cap7_conditional_phases']['11']['error_from_pi_rad']), .01)
+        with patch('emulateqpu.gate_calibration._block', return_value=np.eye(16)):
+            fresh = calibrate_gate('cz', ['q0', 'q1'], template=template)
+        self.assertEqual(fresh['gates'][0]['pulse_sha256'], gate['pulse_sha256'])
+
     def test_unsupported_qasm_and_wrong_model(self):
         with self.assertRaisesRegex(ValueError, 'Unsupported OpenQASM'):
             parse_qasm('OPENQASM 3; include "custom.inc"; qubit q;', self.labels)

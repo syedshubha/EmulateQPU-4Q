@@ -210,7 +210,9 @@ def calibrate_gate(gate, qubits, *, template=None, refit=False, duration=None, a
     positions = [data.index(q) for q in qubits]
     solver = {key: request['solver'][key] for key in ('rtol', 'atol')}
     binding = calibration_binding(request)
-    bundle = demo_calibrations(low_zz_cz=binding == calibration_binding(low_zz_cz_request()))
+    cap = spec['excitation_cap']
+    quiet_demo = cap in (6, 8) and binding == calibration_binding(low_zz_cz_request(excitation_cap=cap))
+    bundle = demo_calibrations(low_zz_cz=quiet_demo, excitation_cap=cap if quiet_demo else None)
     same_binding = binding == bundle['binding_sha256']
     matching = next((row for row in bundle['gates'] if row['gate'] == gate and row['qubits'] == qubits), None)
     customized = any(value is not None for value in (duration, amplitude, drive_line, flux_line, coupler)) or fit_duration

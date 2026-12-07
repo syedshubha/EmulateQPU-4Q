@@ -239,5 +239,37 @@ frame with `gates calibrate --template quiet-cz-template.json --gate cz
 about 10.5 minutes on one local CPU thread. All pulse metrics apply to the
 declared mixed-level, capped simulation. In a separate instantaneous-basis
 check at the plateau, removing the cap changed the spectator-conditioned
-ZZ rates by at most 16 kHz. Full pulse convergence across excitation caps
-remains to be checked.
+ZZ rates by at most 16 kHz.
+
+#### Higher-cap CZ candidate
+
+The revised 145.51 ns pulse retains the 0.284 \(\Phi_0\) excursion and
+uses an eight-excitation cap that exempts c01. It has 21,096 basis states.
+The table comes from full-space time propagation of the four q0–q1 inputs
+for each of the two listed q2–q3 spectator settings.
+
+| Excitation cap | Phase error from \(\pi\), spectators \(00\) | Phase error from \(\pi\), spectators \(11\) |
+| --- | ---: | ---: |
+| 7 | \(+2.10\times10^{-5}\) rad | \(-1.362\times10^{-2}\) rad |
+| 8 | \(+2.73\times10^{-5}\) rad | \(-1.31\times10^{-5}\) rad |
+
+The separate projected all-input replay estimates 99.99544% average
+fidelity. It uses low-energy eigenvectors at four points along the flux
+excursion plus the dressed inputs. For the two full-space spectator
+settings, its phase agrees within \(3.13\times10^{-6}\) rad. In the
+projected check of all four spectator settings, raising the cap from 8 to 9
+changes each conditional phase by at most \(7.48\times10^{-6}\) rad.
+The bundled record keeps these projected metrics and the full-space
+endpoint results in separate fields.
+[Candidate data](../src/emulateqpu/examples/low_zz_cz_cap8_calibration.json)
+
+```sh
+uv run --locked emulateqpu gates template --low-zz-cz --excitation-cap 8 --output quiet-cap8-template.json
+uv run --locked emulateqpu gates calibrations --low-zz-cz --excitation-cap 8 --output quiet-cap8-library.json
+uv run --locked emulateqpu gates compile quiet-cz.json --format gates \
+  --template quiet-cap8-template.json --calibrations quiet-cap8-library.json --output quiet-cap8-request.json
+```
+
+Use the same template with `gates calibrate --template` for a fresh
+all-input full-space recharacterization. The checked cap-8 endpoint replay
+took about 23 minutes on one local CPU thread while other jobs were active.

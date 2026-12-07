@@ -76,14 +76,19 @@ def low_zz_demo_request():
     return request
 
 
-def low_zz_cz_request():
-    """Use the retained circuit characterized by the quiet q0–q1 CZ replay."""
+def low_zz_cz_request(*, excitation_cap=6):
+    """Use the retained circuit for a characterized quiet q0–q1 CZ."""
+    if type(excitation_cap) is not int or excitation_cap < 4:
+        raise ValueError('The quiet CZ template needs an excitation cap of at least four')
     request = low_zz_demo_request()
-    request['name'] = 'low-zz-cz-q0-q1'
+    request['name'] = 'low-zz-cz-q0-q1' if excitation_cap == 6 else f'low-zz-cz-q0-q1-cap{excitation_cap}'
     request['purpose'] = 'Assumed quiet four-qubit circuit for replaying the q0–q1 CZ'
-    request['model'].update(dimensions=[4, 12, 4, 4, 4, 4, 4], excitation_cap=6, cap_exempt=['c01'])
+    request['model'].update(dimensions=[4, 12, 4, 4, 4, 4, 4], excitation_cap=excitation_cap, cap_exempt=['c01'])
+    cap_word = 'six' if excitation_cap == 6 else str(excitation_cap)
     request['device']['cell']['assumptions']['scope'] = (
-        'Coherent finite circuit with 12 levels on c01, four per other mode, and a c01-exempt excitation cap of six')
+        f'Coherent finite circuit with 12 levels on c01, four per other mode, and a c01-exempt excitation cap of {cap_word}')
     request['solver'].update(rtol=1e-7, atol=1e-8)
     request['resources']['wall_time_s'] = 1800
+    if excitation_cap > 6:
+        request['resources'].update(max_output_mb=512, wall_time_s=3600)
     return request
