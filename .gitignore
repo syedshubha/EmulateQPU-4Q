@@ -50,6 +50,9 @@ __pycache__/
 !/reproducibility/mesh-ladder/README.md
 !/reproducibility/mesh-ladder/results.json
 !/reproducibility/mesh-ladder/replay.py
+!/reproducibility/mesh-ladder/quiet_zz.py
+!/reproducibility/mesh-ladder/quiet-zz-evidence.json
+!/reproducibility/mesh-ladder/quiet-zz-p3-evidence.json
 !/reproducibility/mesh-ladder/p1-coarse-terminal-C.csv
 !/reproducibility/mesh-ladder/p1-medium-terminal-C.csv
 !/reproducibility/mesh-ladder/p1-fine-terminal-C.csv
@@ -74,3 +77,9 @@ __pycache__/
 !/reproducibility/mesh-ladder/refined-extrapolation/edge-evidence.json
 !/reproducibility/mesh-ladder/refined-extrapolation/ladder-island-box-ultrafine-terminal-C.csv
 !/reproducibility/mesh-ladder/refined-extrapolation/ladder-axis-edge-fine-bulk-terminal-C.csv
+!/reproducibility/mesh-ladder/refined-order/
+!/reproducibility/mesh-ladder/refined-order/island-box-evidence.json
+!/reproducibility/mesh-ladder/refined-order/edge-evidence.json
+!/reproducibility/mesh-ladder/refined-order/ladder-island-box-ultrafine-terminal-C.csv
+!/reproducibility/mesh-ladder/refined-order/ladder-axis-edge-fine-bulk-terminal-C.csv
+!/reproducibility/mesh-ladder/refined-order/ladder-axis-edge-fine-bulk-P2-terminal-C.csv

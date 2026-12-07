@@ -8,9 +8,12 @@ recursive-include tests *.py
 recursive-include src/emulateqpu *.json
 global-exclude *.pyc *.pyo
 include reproducibility/mesh-ladder/README.md reproducibility/mesh-ladder/results.json reproducibility/mesh-ladder/replay.py
+include reproducibility/mesh-ladder/quiet_zz.py reproducibility/mesh-ladder/quiet-zz-evidence.json
+include reproducibility/mesh-ladder/quiet-zz-p3-evidence.json
 include reproducibility/mesh-ladder/p1-coarse-terminal-C.csv reproducibility/mesh-ladder/p1-medium-terminal-C.csv reproducibility/mesh-ladder/p1-fine-terminal-C.csv
 include reproducibility/mesh-ladder/p2-assembled-coarse-terminal-C.csv reproducibility/mesh-ladder/p2-assembled-medium-terminal-C.csv reproducibility/mesh-ladder/p2-assembled-fine-terminal-C.csv
 recursive-include reproducibility/mesh-ladder/refined-p2 *.csv *.json
 recursive-include reproducibility/mesh-ladder/refined-axes *.csv *.json
 recursive-include reproducibility/mesh-ladder/refined-island-box *.csv *.json
 recursive-include reproducibility/mesh-ladder/refined-extrapolation *.csv *.json
+recursive-include reproducibility/mesh-ladder/refined-order *.csv *.json

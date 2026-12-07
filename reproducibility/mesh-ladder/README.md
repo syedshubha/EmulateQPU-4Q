@@ -127,3 +127,60 @@ Both final intervals pass the 2% screen. The slow and nonmonotonic
 changes leave the electrostatic mesh unqualified. Replay verifies the
 native capacitance table hashes and recomputes the interval changes and
 extrapolations for both axes.
+
+The 4.2→3.8 µm refinement has a size ratio of 1.105, compared with 1.381
+for 5.8→4.2 µm. A positive-order fit requires the ratio of the two changes
+to exceed 3.225 for these sizes. The measured q1 frequency ratio is 2.334.
+With the first increment fixed, the last increment would have to fall
+from 24.33 MHz to below 17.61 MHz. The nearest-neighbor charging terms
+that reverse direction change by 0.015–0.128 MHz on the last step.
+These results motivate a fixed-mesh order comparison to test numerical
+sensitivity separately from remeshing.
+
+The island-box fit gives a conditional q1 charging-energy limit of
+222.819 MHz, an increase of 15.639 MHz from the 42 µm value of 207.180 MHz.
+That is 7.55% of the 42 µm value. At a common local transition of
+4.634143 GHz, refitting $E_J/h$ from 14.200 to 13.298 GHz at that fitted
+charging energy changes the charge-basis anharmonicity from −232.208 to
+−252.278 MHz. Matching the transition leaves a 20.070 MHz difference in
+anharmonicity under this extrapolation.
+
+## Fixed-mesh P2 to P3 comparison
+
+On the same 357,247-tetrahedron island-box mesh, the P3 solve completed all
+fourteen terminals in 33.5 minutes. Relative to P2, the terminal capacitance
+and differential charging-energy matrices changed by 1.82% and 1.89% in
+Frobenius norm, and the largest charging-energy diagonal change was 1.93%.
+At fixed junction energy, q1 moved from 4.634143 to 4.677287 GHz
+(+43.14 MHz), and its charging energy rose by 4.080 MHz. The largest
+nearest-neighbor charging-term change was 0.0169 MHz. The design-bias
+`q2–q3` static ZZ moved by −12.26 kHz in the three-level circuit model.
+The q1 frequency moved more under the order change than it did in the
+60→42 µm P2 refinement. Refitting q1's junction energy to keep the P2
+transition frequency changes the local anharmonicity from −232.208 to
+−237.399 MHz. [Island-box order evidence](refined-order/island-box-evidence.json)
+
+The edge comparison uses four MPI ranks for both orders. On the same
+678,129 tetrahedra, the four-rank P2 rerun reproduced the original
+two-rank terminal capacitance to a relative Frobenius difference of
+\(3.59\times10^{-14}\). The largest nearest-neighbor charging-term
+difference was \(5.50\times10^{-12}\) MHz.
+
+The edge P3 solve completed all fourteen terminals in 30.6 minutes. Its
+terminal capacitance and differential charging energy changed by 1.61%
+and 1.72% in relative Frobenius norm. The largest charging-energy diagonal
+change was 2.015% on q0, just above the historical screen. q1 moved from
+4.661405 to 4.696210 GHz (+34.80 MHz), and its charging energy rose by
+3.310 MHz. The largest nearest-neighbor charging-term change was
+0.0648 MHz. This is within the range of the P2 coupling changes on the
+4.2→3.8 µm step, with an identical mesh in the order comparison. The
+fixed-bias `q1–q2` static ZZ changed by −2.41 kHz.
+[Edge order evidence](refined-order/edge-evidence.json)
+
+On each mesh, the frequency change under P2→P3 exceeds the corresponding
+last P2 refinement step. The fixed-mesh check establishes numerical
+sensitivity to polynomial order and leaves the continuum frequency and
+coupling errors open. The saved-table replay checks the raw tables and
+recomputes both order comparisons. The quiet-ZZ replay separately checks
+the assumed CZ parking conditions on the signed P2 and P3 charging matrices.
+[Quiet-ZZ validation](../../docs/GATES.md#static-check-with-the-refined-electrostatic-meshes)

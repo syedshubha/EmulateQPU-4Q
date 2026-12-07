@@ -162,7 +162,7 @@ def run_level(root, level_name, *, executable, mpi_ranks=1, launcher=None, build
 
 
 def _run_bound_case(case, level, study_sha, *, verify_inputs, qualification_inputs, executable, mpi_ranks,
-                    launcher, build_manifest, memory_mb, wall_time_s, diagnostic=False):
+                    launcher, build_manifest, memory_mb, wall_time_s, diagnostic=False, require_pinned_source=False):
     raw = case / LADDER_OUTPUT_DIRECTORY
     if raw.exists():
         raise FileExistsError(raw)
@@ -173,6 +173,8 @@ def _run_bound_case(case, level, study_sha, *, verify_inputs, qualification_inpu
         raise ValueError("Mesh inputs changed before Palace launch")
     if not diagnostic and (not qualification_inputs or not _source_pinned(plan)):
         raise ValueError("Qualification requires preregistered P2 inputs and the direct source-pinned Palace build")
+    if require_pinned_source and not _source_pinned(plan):
+        raise ValueError("This diagnostic requires the direct source-pinned Palace build")
     receipt = case / "mesh-study-run"
     receipt.mkdir()
     atomic_json(receipt / "before.json", _run_binding(study_sha, level, plan, diagnostic))
@@ -209,7 +211,7 @@ def _native_preprocessing(raw):
     return {"added_tetrahedra": added, "local_bisection_iterations": iterations}
 
 
-def _native_run(case, level, study_sha, design, diagnostic_unbound):
+def _native_run(case, level, study_sha, design, diagnostic_unbound, *, accept_pinned_diagnostic=False):
     raw = case / LADDER_OUTPUT_DIRECTORY
     if raw.is_symlink():
         raise ValueError("Unsafe Palace output directory")
@@ -243,7 +245,7 @@ def _native_run(case, level, study_sha, design, diagnostic_unbound):
                 or before != _run_binding(study_sha, level, plan, before["diagnostic"])
                 or after != {"status": "COMPLETE", "before_sha256": file_hash(before_path), "output_sha256": hashes}):
             raise ValueError("Mesh study input or output receipt failed its SHA-256 check")
-        bound = not before["diagnostic"] and _source_pinned(plan)
+        bound = (not before["diagnostic"] or accept_pinned_diagnostic) and _source_pinned(plan)
     elif diagnostic_unbound:
         bound = False
     else:

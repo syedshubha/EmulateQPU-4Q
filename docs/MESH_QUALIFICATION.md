@@ -210,6 +210,32 @@ model or certifying mesh convergence. Sensitivity to the box extent, far-field
 resolution, and combinations of refinement settings remains separate.
 [Palace results and saved-table replay](../reproducibility/mesh-ladder/README.md#three-level-extrapolation)
 
+### Measure order sensitivity on the same meshes
+
+Use each extended axis study as the input to a fixed-mesh P3 diagnostic.
+Preparation copies the registered mesh and checks its SHA-256 against P2.
+It changes only `Solver.Order` from 2 to 3. With the retained
+`PartialAssemblyOrder=3`, Palace uses full assembly for P2 and partial
+assembly for P3. Use the source-pinned executable and the same MPI rank and
+thread settings as the P2 run.
+
+```sh
+for axis in island edge; do
+  python -m emulateqpu.fullwave.mesh_order prepare "$axis-extension" "$axis-p3"
+  python -m emulateqpu.fullwave.mesh_order run "$axis-p3" \
+    --executable /opt/palace/bin/palace-arch.bin --build-manifest /opt/palace/build.json \
+    --mpi-ranks 2 --launcher mpirun --memory-mb 10240 --wall-time-s 5400
+  python -m emulateqpu.fullwave.mesh_order analyze "$axis-p3" "$axis-p3-report"
+done
+```
+
+`mesh-order-report.json` compares native terminal tables after validating both
+receipts, the effective mesh preprocessing, and the terminal solve inventory.
+It gives the changes in capacitance, charging energy, fixed-$E_J$ frequency,
+and static ZZ at the design idle biases. Resource stops appear as `INCOMPLETE`.
+The P2-to-P3 change measures order sensitivity on a fixed mesh. An error bound
+requires additional mesh and order evidence.
+
 ### Adaptive q1 probe
 
 A separate one-step Palace v0.18.0 probe drove the two q1 islands in

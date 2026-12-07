@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from emulateqpu.fullwave import design, mesh_axes, mesh_study
+from emulateqpu.fullwave import design, mesh_axes, mesh_order, mesh_study
 from emulateqpu.io import atomic_json, file_hash, read_json
 
 
@@ -305,6 +305,60 @@ class MeshStudyTests(unittest.TestCase):
                 self.assertEqual(len(zz["q0-q1"]["samples"]), 3)
                 self.assertEqual(extrapolation["static_ZZ_model"]["tensor_dimension"], 3**7)
                 self.assertEqual(plan["axis_study_sha256"], file_hash(axis_plan_path))
+
+    def test_p3_diagnostic_reuses_the_p2_mesh_and_records_resource_stops(self):
+        axis, extension = self.root / "boxes", self.root / "boxes-extended"
+        with patch.object(design, "_mesh_design", side_effect=self._mesh):
+            mesh_study.prepare_study(self.study, legacy=True, ladder="refined", full_assembly=True)
+            mesh_axes.prepare_axes(self.study, axis, island_box=True)
+            source = mesh_axes.extend_axes(axis, extension)
+        level = source["levels"][-1]["level"]
+        p2_case = extension / level
+        with (patch.object(mesh_study, "plan_palace", return_value=self._launch_plan(p2_case)),
+              patch.object(mesh_study, "launch_palace", side_effect=lambda *_: self._write_launch(level, root=extension))):
+            mesh_axes.run_axis(extension, level, executable=self.binary)
+
+        root = self.root / "p3"
+        plan = mesh_order.prepare_order(extension, root)
+        p3_case = root / level
+        p2_config = read_json(p2_case / "electrostatic.json")
+        expected = {**p2_config, "Solver": {**p2_config["Solver"], "Order": 3}}
+        self.assertEqual(read_json(p3_case / "electrostatic.json"), expected)
+        self.assertEqual(plan["P2"]["mesh_sha256"], plan["P3"]["mesh_sha256"])
+        self.assertEqual(file_hash(p2_case / "mesh.msh"), file_hash(p3_case / "mesh.msh"))
+        pending = mesh_order.analyze_order(root, self.root / "p3-pending")
+        self.assertEqual(pending["status"], "INCOMPLETE")
+        self.assertNotIn("comparison", pending)
+
+        with (patch.object(mesh_study, "plan_palace", return_value=self._launch_plan(p3_case, tag="unpinned")),
+              self.assertRaisesRegex(ValueError, "direct source-pinned")):
+            mesh_order.run_order(root, executable=self.binary)
+        self.assertFalse((p3_case / "mesh-study-run").exists())
+        with (patch.object(mesh_study, "plan_palace", return_value=self._launch_plan(p3_case)),
+              patch.object(mesh_study, "launch_palace", side_effect=lambda *_: self._write_launch(level, root=root, scale=.99))):
+            mesh_order.run_order(root, executable=self.binary)
+        complete = mesh_order.analyze_order(root, self.root / "p3-complete")
+        self.assertEqual(complete["status"], "COMPLETE")
+        self.assertFalse(complete["electrostatic_mesh_qualified"])
+        self.assertAlmostEqual(complete["comparison"]["metrics"]["terminal_C_relative_frobenius"], .01 / .99)
+        self.assertTrue(read_json(p3_case / "mesh-study-run" / "before.json")["diagnostic"])
+
+        stopped = self.root / "p3-stopped"
+        mesh_order.prepare_order(extension, stopped)
+
+        def stop(*_):
+            receipt = self._write_launch(level, root=stopped)
+            receipt.update(status="FAILED", resource_stop="MEMORY_LIMIT", returncode=-15)
+            atomic_json(stopped / level / design.LADDER_OUTPUT_DIRECTORY / "execution.json", receipt)
+            return receipt
+
+        with (patch.object(mesh_study, "plan_palace", return_value=self._launch_plan(stopped / level)),
+              patch.object(mesh_study, "launch_palace", side_effect=stop)):
+            self.assertEqual(mesh_order.run_order(stopped, executable=self.binary)["status"], "INCOMPLETE")
+        incomplete = mesh_order.analyze_order(stopped, self.root / "p3-incomplete")
+        self.assertEqual(incomplete["status"], "INCOMPLETE")
+        self.assertEqual(incomplete["runs"]["P3"]["reason"], "MEMORY_LIMIT")
+        self.assertNotIn("comparison", incomplete)
 
     def test_shared_ladder_cli_preserves_one_design_across_levels(self):
         frequencies = [6.40, 6.62, 6.84, 7.08]

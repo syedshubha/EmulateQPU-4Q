@@ -273,3 +273,73 @@ uv run --locked emulateqpu gates compile quiet-cz.json --format gates \
 Use the same template with `gates calibrate --template` for a fresh
 all-input full-space recharacterization. The checked cap-8 endpoint replay
 took about 23 minutes on one local CPU thread while other jobs were active.
+
+#### Static check with the refined electrostatic meshes
+
+The quiet-CZ fixture uses an assumed signed charging matrix. Its direct
+`q0–q1` charging term is +0.6653 MHz, while the 42 µm box and 3.8 µm edge
+P2 matrices give −0.2625 and −0.2512 MHz with their extracted signs. The
+mesh study retains those matrices in full and computes static `q0–q1` ZZ
+from the dressed energy combination for each fixed `q2q3` spectator state.
+It checks five local levels with excitation cap 8, six with caps 9 and
+10, and seven with cap 11 at the native static roots.
+
+The native-bias sweep uses the legacy mesh design's junction energies and
+keeps `c12` and `c23` parked. Only the `c01` flux varies. A separate
+calculation substitutes each extracted charging matrix into the assumed
+quiet circuit, then matches its seven local transition targets by fitting
+the junction energies at the published park. The fit leaves all extracted
+charging terms intact. The table gives ground-spectator ZZ in kHz at six
+local levels and cap 10. The high-coupler re-park uses a grid and local
+bounded refinement over the positive-flux interval that accommodates the
+bundled +0.284 \(\Phi_0\) excursion. Both meshes favor \(\Phi=0\) within
+that search.
+
+| P2 mesh | Native park at \(0.2\,\Phi_0\) | Assumed junction energies at \(0.1\,\Phi_0\) | Matched local frequencies at \(0.1\,\Phi_0\) | Matched frequencies, re-parked at \(0\,\Phi_0\) |
+| --- | ---: | ---: | ---: | ---: |
+| 42 µm box | +103.07 | +1,391.30 | −345.86 | −337.43 |
+| 3.8 µm edge | +92.54 | +1,465.55 | −321.20 | −313.35 |
+
+The native model has two reproducible low-coupler static roots on each
+mesh. The six-level, cap-9 ground-spectator bias fits give 0.260260 and
+0.306726 \(\Phi_0\) on the box, and 0.261115 and 0.309285 \(\Phi_0\)
+on the edge. At those unchanged biases, the seven-level, cap-11 check
+gives \(|ZZ|\leq 0.011\) kHz across the four spectator states, with at
+least 96.8% bare-state weight. Swapping the fitted biases between the
+meshes leaves 0.43–1.13 kHz of ground-spectator ZZ in magnitude. Two
+additional edge candidates near \(0.439\,\Phi_0\) are sensitive to the
+basis. At their cap-9 fitted biases, ground-spectator ZZ rises to 51 and
+200 kHz at cap 11.
+
+The reproducible native roots park `c01` near 3.0–3.4 GHz. The original
+quiet CZ parks it at 9.15 GHz, and the unchanged positive excursion from
+the native roots exceeds the simulator's total-flux limit. The mesh study
+establishes static bias sensitivity. The published sub-kHz result remains
+specific to the assumed quiet fixture.
+
+The conditional island-box fit raises `q1`'s charging energy by 15.64 MHz
+from the 42 µm sample, 7.55% of that sample. Holding `q1`'s local
+\(f_{01}\) at 4.634143 GHz by refitting \(E_J\) still changes its
+anharmonicity from −232.21 MHz (42 µm box) and −235.48 MHz (3.8 µm
+edge) to −252.28 MHz at the conditional box limit. Matching the quiet
+fixture's 5.270 GHz target instead gives −228.63, −231.78 and −247.97 MHz
+in the same order.
+
+Repeating the frequency-matched calculation on the fixed-mesh P3 tables
+gives −326.63 kHz on the box and −316.32 kHz on the edge at the published
+park. At the best compatible park, zero flux on both meshes, the values
+are −318.64 and −308.58 kHz. The cap-9 native low-coupler bias fits move
+to 0.261269 and 0.308402 \(\Phi_0\) on the box and 0.261760 and 0.309583
+\(\Phi_0\) on the edge. The cap-11 check at those biases has
+\(|ZZ|\leq0.010\) kHz across the four spectator states. At the same
+4.634143 GHz q1 transition, the P3 charging energies give anharmonicities
+of −237.40 MHz and −239.70 MHz on the box and edge, respectively.
+[P3 static evidence](../reproducibility/mesh-ladder/quiet-zz-p3-evidence.json)
+
+Replay the static calculation with the optional physical dependencies
+installed. [P2 static evidence](../reproducibility/mesh-ladder/quiet-zz-evidence.json)
+
+```sh
+uv run --locked --extra physical python reproducibility/mesh-ladder/quiet_zz.py
+uv run --locked --extra physical python reproducibility/mesh-ladder/quiet_zz.py --order 3
+```

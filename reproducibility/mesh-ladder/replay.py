@@ -6,6 +6,7 @@ import numpy as np
 
 from emulateqpu.fullwave.design import four_qubit_design
 from emulateqpu.fullwave.mesh_axes import BOX, BOX_FINE, BULK, EDGE, FINE, MEDIUM, extrapolate_axis
+from emulateqpu.fullwave.mesh_order import _comparison as compare_orders
 from emulateqpu.fullwave.mesh_study import _interval, _local_frequency_changes, _matrices
 from emulateqpu.io import digest, file_hash, read_json
 
@@ -88,6 +89,8 @@ def assert_extrapolation(actual, recorded, location):
         if "/fixed_idle_static_ZZ_MHz/" in location and location.endswith(STATIC_ZZ_FIT_FIELDS):
             # Fitting differences of ZZ values amplifies eigensolver roundoff.
             rel_tol, abs_tol = 1e-6, 1e-9
+        if "/fixed_idle_static_ZZ_MHz/" in location and location.endswith("/delta_kHz"):
+            abs_tol = 1e-6  # Difference of two dressed-energy calculations, scaled to kHz.
         if not math.isclose(actual, recorded, rel_tol=rel_tol, abs_tol=abs_tol):
             raise ValueError(f"Mesh extrapolation changed for {location}: {actual} vs {recorded}")
     elif actual != recorded:
@@ -101,6 +104,34 @@ def assert_interval(interval, recorded, label):
         raise ValueError(f"Mesh differences changed for {label}")
     metrics = ", ".join(f"{key}={value:.2%}" for key, value in interval["metrics"].items())
     print(f"{label}  {metrics}")
+
+
+def replay_orders(root, design, filename):
+    saved = read_json(root / "refined-order" / filename)
+    if digest(design) != saved["design_sha256"]:
+        raise ValueError("The current chip design differs from the order diagnostic")
+    runs = saved["runs"]
+    if runs["P2"]["mesh_sha256"] != runs["P3"]["mesh_sha256"]:
+        raise ValueError("The order diagnostic changed meshes")
+    matrices = {}
+    for order, folder in (("P2", "refined-extrapolation"), ("P3", "refined-order")):
+        run = runs[order]
+        if run["status"] != "COMPLETE":
+            continue
+        table = root / folder / f"{run['level']}-terminal-C.csv"
+        if order == "P2":
+            matched = root / "refined-order" / f"{run['level']}-P2-terminal-C.csv"
+            if matched.is_file():
+                table = matched
+        if file_hash(table) != run["raw_sha256"]["terminal-C.csv"]:
+            raise ValueError(f"Saved capacitance SHA-256 mismatch for {table}")
+        matrices[order], _ = _matrices(table, design)
+    if saved["status"] == "COMPLETE":
+        comparison = compare_orders(matrices["P2"], matrices["P3"], design)
+        assert_interval(comparison, saved["comparison"], f"P2 to P3 {filename}")
+        assert_extrapolation(comparison, saved["comparison"], filename)
+    else:
+        print(f"P2 to P3 {filename}  {saved['status']}")
 
 
 def main():
@@ -129,6 +160,8 @@ def main():
     replay_diagnostic(root, design, "refined-island-box", "mesh-evidence.json")
     replay_diagnostic(root, design, "refined-extrapolation", "island-box-evidence.json")
     replay_diagnostic(root, design, "refined-extrapolation", "edge-evidence.json")
+    replay_orders(root, design, "island-box-evidence.json")
+    replay_orders(root, design, "edge-evidence.json")
 
 
 if __name__ == "__main__":
