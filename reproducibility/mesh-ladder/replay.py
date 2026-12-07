@@ -13,6 +13,7 @@ HISTORICAL_AXIS_TABLES = {
     MEDIUM: "refined-p2", FINE: "refined-p2", BULK: "refined-axes", EDGE: "refined-axes",
     BOX: "refined-island-box", BOX_FINE: "refined-island-box",
 }
+STATIC_ZZ_FIT_FIELDS = ("/order", "/limit", "/fine_to_limit", "/fine_to_limit_relative")
 
 
 def replay_refined(root, design):
@@ -83,7 +84,11 @@ def assert_extrapolation(actual, recorded, location):
         for index, (value, expected) in enumerate(zip(actual, recorded, strict=True)):
             assert_extrapolation(value, expected, f"{location}/{index}")
     elif type(recorded) is float and type(actual) is float:
-        if not math.isclose(actual, recorded, rel_tol=1e-8, abs_tol=1e-10):
+        rel_tol, abs_tol = 1e-8, 1e-10
+        if "/fixed_idle_static_ZZ_MHz/" in location and location.endswith(STATIC_ZZ_FIT_FIELDS):
+            # Fitting differences of ZZ values amplifies eigensolver roundoff.
+            rel_tol, abs_tol = 1e-6, 1e-9
+        if not math.isclose(actual, recorded, rel_tol=rel_tol, abs_tol=abs_tol):
             raise ValueError(f"Mesh extrapolation changed for {location}: {actual} vs {recorded}")
     elif actual != recorded:
         raise ValueError(f"Mesh extrapolation changed for {location}: {actual} vs {recorded}")
