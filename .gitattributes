@@ -1,3 +1,8 @@
 # Preserve solver-written bytes for the checked capacitance files.
 reproducibility/mesh-ladder/*-terminal-C.csv -text
 reproducibility/mesh-ladder/refined-p2/*-terminal-C.csv -text
+
+# Preserve the published calibration inputs as hashed by the replay code.
+src/emulateqpu/examples/connolly_2025_fig2e_markers.json -text
+src/emulateqpu/examples/wang_2026_qa_fig2b.json -text
+src/emulateqpu/examples/wang_2026_qa_fig8e.json -text
