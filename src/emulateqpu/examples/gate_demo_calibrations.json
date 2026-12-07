@@ -1,0 +1,432 @@
+{
+  "schema": "emulateqpu.gate-library.v1",
+  "binding_sha256": "388a09a3ecb1dbea7f50116036960d4a8e49ed744b9e980c0e4242e7f21ea330",
+  "data_labels": [
+    "q0",
+    "q1",
+    "q2",
+    "q3"
+  ],
+  "idle_frequencies_GHz": [
+    4.798598987096952,
+    5.240731182630412,
+    4.888517637713775,
+    5.405796392199079
+  ],
+  "source": "Assumed coherent circuit, each gate characterized using all 16 dressed inputs",
+  "gates": [
+    {
+      "gate": "x",
+      "qubits": [
+        "q0"
+      ],
+      "schedule": {
+        "duration_ns": 24.0,
+        "drives": [
+          {
+            "mode": "q0",
+            "duration_ns": 24.0,
+            "amplitude_GHz": 0.0391181720595822,
+            "frequency_GHz": 4.796598987096952,
+            "phase_rad": 0.0,
+            "envelope": "drag",
+            "sigma_ns": 4.8,
+            "drag_coefficient_ns": 0.5967482599889175
+          }
+        ]
+      },
+      "metrics": {
+        "average_gate_fidelity_unconditional": 0.9997047740317242,
+        "mean_leakage": 1.8389308298338847e-08,
+        "worst_input_leakage": 3.377823976080663e-08,
+        "input_columns": 16
+      },
+      "output_phases_rad": [
+        -0.7437757211744004,
+        1.3977047306765975,
+        -2.038411744103332,
+        1.639198771674078
+      ],
+      "pulse_sha256": "61df23dd1126de0bc7b8633dfbc8ff33e912a80af7e60b02bb9269e222896fb3"
+    },
+    {
+      "gate": "x",
+      "qubits": [
+        "q1"
+      ],
+      "schedule": {
+        "duration_ns": 24.0,
+        "drives": [
+          {
+            "mode": "q1",
+            "duration_ns": 24.0,
+            "amplitude_GHz": 0.03871690821400362,
+            "frequency_GHz": 5.238731182630413,
+            "phase_rad": 0.0,
+            "envelope": "drag",
+            "sigma_ns": 4.8,
+            "drag_coefficient_ns": 0.5659717003731695
+          }
+        ]
+      },
+      "metrics": {
+        "average_gate_fidelity_unconditional": 0.9998696085737575,
+        "mean_leakage": 6.8488650353248914e-06,
+        "worst_input_leakage": 1.3902100903018244e-05,
+        "input_columns": 16
+      },
+      "output_phases_rad": [
+        -1.0453692929334615,
+        1.6992985144524275,
+        -2.038411744103332,
+        1.639198771674078
+      ],
+      "pulse_sha256": "f5e5ef195a6a9e005dceefa606874ced5fad2223cc381c7879a2617e56515165"
+    },
+    {
+      "gate": "x",
+      "qubits": [
+        "q2"
+      ],
+      "schedule": {
+        "duration_ns": 24.0,
+        "drives": [
+          {
+            "mode": "q2",
+            "duration_ns": 24.0,
+            "amplitude_GHz": 0.040468765847272825,
+            "frequency_GHz": 4.886517637713776,
+            "phase_rad": 0.0,
+            "envelope": "drag",
+            "sigma_ns": 4.8,
+            "drag_coefficient_ns": 0.5421338661356991
+          }
+        ]
+      },
+      "metrics": {
+        "average_gate_fidelity_unconditional": 0.9998719334308089,
+        "mean_leakage": 1.1652145787022228e-05,
+        "worst_input_leakage": 2.360426307512764e-05,
+        "input_columns": 16
+      },
+      "output_phases_rad": [
+        -1.0453692929334615,
+        1.3977047306765975,
+        -1.73681790562833,
+        1.639198771674078
+      ],
+      "pulse_sha256": "3fc6f9746acced280c333986b9e4b52f45a819d82d32dc09ec2622036684b92e"
+    },
+    {
+      "gate": "x",
+      "qubits": [
+        "q3"
+      ],
+      "schedule": {
+        "duration_ns": 24.0,
+        "drives": [
+          {
+            "mode": "q3",
+            "duration_ns": 24.0,
+            "amplitude_GHz": 0.03876442805269482,
+            "frequency_GHz": 5.403796392199079,
+            "phase_rad": 0.0,
+            "envelope": "drag",
+            "sigma_ns": 4.8,
+            "drag_coefficient_ns": 0.5432321132277288
+          }
+        ]
+      },
+      "metrics": {
+        "average_gate_fidelity_unconditional": 0.9998672980990525,
+        "mean_leakage": 1.8332380280483562e-08,
+        "worst_input_leakage": 3.0811910356476346e-08,
+        "input_columns": 16
+      },
+      "output_phases_rad": [
+        -1.0453692929334615,
+        1.3977047306765975,
+        -2.038411744103332,
+        1.9407923152193138
+      ],
+      "pulse_sha256": "7afd6c131d29e70d2bea4b3b3acd2f1a7f2d9f17c28b9c863c1800499946c303"
+    },
+    {
+      "gate": "sx",
+      "qubits": [
+        "q0"
+      ],
+      "schedule": {
+        "duration_ns": 20.0,
+        "drives": [
+          {
+            "mode": "q0",
+            "duration_ns": 20.0,
+            "amplitude_GHz": 0.023470903235749324,
+            "frequency_GHz": 4.798598987096952,
+            "phase_rad": -0.038274749986963494,
+            "envelope": "drag",
+            "sigma_ns": 4.0,
+            "drag_coefficient_ns": 0.5967482599889175
+          }
+        ]
+      },
+      "metrics": {
+        "average_gate_fidelity_unconditional": 0.9999680396175407,
+        "mean_leakage": 3.033191031676097e-09,
+        "worst_input_leakage": 4.496099048623137e-09,
+        "input_columns": 16
+      },
+      "output_phases_rad": [
+        0.25258989954718947,
+        1.1647539422304583,
+        1.4429162001703482,
+        -0.7283961259980565
+      ],
+      "pulse_sha256": "4f60cffc689da627e943a58f0d9f54036757be9c4b0e6032c782067e43022fcb"
+    },
+    {
+      "gate": "sx",
+      "qubits": [
+        "q1"
+      ],
+      "schedule": {
+        "duration_ns": 20.0,
+        "drives": [
+          {
+            "mode": "q1",
+            "duration_ns": 20.0,
+            "amplitude_GHz": 0.023230144928402172,
+            "frequency_GHz": 5.240731182630412,
+            "phase_rad": -0.03449290050219398,
+            "envelope": "drag",
+            "sigma_ns": 4.0,
+            "drag_coefficient_ns": 0.5659717003731695
+          }
+        ]
+      },
+      "metrics": {
+        "average_gate_fidelity_unconditional": 0.9999700044145674,
+        "mean_leakage": 1.793049408282954e-06,
+        "worst_input_leakage": 3.960167856642549e-06,
+        "input_columns": 16
+      },
+      "output_phases_rad": [
+        0.1760564737520447,
+        1.2337087783555363,
+        1.4429162001703482,
+        -0.7283961259980565
+      ],
+      "pulse_sha256": "f2b0def51c0c98f4ca6000c1f2ebf4ac15f7698752379e9db3ad0f1c8b7d4825"
+    },
+    {
+      "gate": "sx",
+      "qubits": [
+        "q2"
+      ],
+      "schedule": {
+        "duration_ns": 20.0,
+        "drives": [
+          {
+            "mode": "q2",
+            "duration_ns": 20.0,
+            "amplitude_GHz": 0.024281259508363694,
+            "frequency_GHz": 4.888517637713775,
+            "phase_rad": -0.034117248464738875,
+            "envelope": "drag",
+            "sigma_ns": 4.0,
+            "drag_coefficient_ns": 0.5421338661356991
+          }
+        ]
+      },
+      "metrics": {
+        "average_gate_fidelity_unconditional": 0.999967878937333,
+        "mean_leakage": 2.5100105560671437e-06,
+        "worst_input_leakage": 6.003659802300554e-06,
+        "input_columns": 16
+      },
+      "output_phases_rad": [
+        0.1760564737520447,
+        1.1647539422304583,
+        1.5111382576840087,
+        -0.7283961259980565
+      ],
+      "pulse_sha256": "796258fb8f8d5a31106a2d2a6854a4919990d56c241700b445ef7d39ce5d2a80"
+    },
+    {
+      "gate": "sx",
+      "qubits": [
+        "q3"
+      ],
+      "schedule": {
+        "duration_ns": 20.0,
+        "drives": [
+          {
+            "mode": "q3",
+            "duration_ns": 20.0,
+            "amplitude_GHz": 0.023258656831616892,
+            "frequency_GHz": 5.405796392199079,
+            "phase_rad": -0.0345192849307374,
+            "envelope": "drag",
+            "sigma_ns": 4.0,
+            "drag_coefficient_ns": 0.5432321132277288
+          }
+        ]
+      },
+      "metrics": {
+        "average_gate_fidelity_unconditional": 0.9999675772855078,
+        "mean_leakage": 3.0876656786915646e-09,
+        "worst_input_leakage": 4.216702209625112e-09,
+        "input_columns": 16
+      },
+      "output_phases_rad": [
+        0.1760564737520447,
+        1.1647539422304583,
+        1.4429162001703482,
+        -0.6593212123029006
+      ],
+      "pulse_sha256": "89392484835e1f015110764e78df357128ab3721370dbb9c8deb77044a391579"
+    },
+    {
+      "gate": "cz",
+      "qubits": [
+        "q0",
+        "q1"
+      ],
+      "schedule": {
+        "duration_ns": 80.0,
+        "flux": [
+          {
+            "coupler": "c01",
+            "amplitude_Phi0": 0.16116300885450385
+          }
+        ]
+      },
+      "metrics": {
+        "average_gate_fidelity_unconditional": 0.9997387597298352,
+        "mean_leakage": 4.411459953779229e-05,
+        "worst_input_leakage": 9.904821942374742e-05,
+        "conditional_phases": {
+          "00": {
+            "theta_rad": -3.141592653152225,
+            "error_from_pi_rad": 4.375684488219841e-10
+          },
+          "01": {
+            "theta_rad": 3.141592608874364,
+            "error_from_pi_rad": -4.4715429137198726e-08
+          },
+          "10": {
+            "theta_rad": 3.1399951996428044,
+            "error_from_pi_rad": -0.001597453946988736
+          },
+          "11": {
+            "theta_rad": 3.1399956558504414,
+            "error_from_pi_rad": -0.0015969977393517356
+          }
+        },
+        "input_columns": 16
+      },
+      "output_phases_rad": [
+        -2.2687515814415127,
+        -2.589807292179933,
+        -0.511435862566134,
+        -2.9135844086881364
+      ],
+      "pulse_sha256": "efbb03f64705bb837613beb4f0b765d12c35ff426503c9c7b8b3a9c670275e68"
+    },
+    {
+      "gate": "cz",
+      "qubits": [
+        "q1",
+        "q2"
+      ],
+      "schedule": {
+        "duration_ns": 85.987605427,
+        "flux": [
+          {
+            "coupler": "c12",
+            "amplitude_Phi0": 0.1685
+          }
+        ]
+      },
+      "metrics": {
+        "average_gate_fidelity_unconditional": 0.9997657586309797,
+        "mean_leakage": 4.494153662237821e-05,
+        "worst_input_leakage": 0.00016449384953087787,
+        "conditional_phases": {
+          "00": {
+            "theta_rad": 3.1409109623672657,
+            "error_from_pi_rad": -0.0006816912225273697
+          },
+          "01": {
+            "theta_rad": 3.1395869328333172,
+            "error_from_pi_rad": -0.0020057207564758706
+          },
+          "10": {
+            "theta_rad": 3.1392888830269468,
+            "error_from_pi_rad": -0.0023037705628463634
+          },
+          "11": {
+            "theta_rad": 3.1379659519024976,
+            "error_from_pi_rad": -0.0036267016872955082
+          }
+        },
+        "input_columns": 16
+      },
+      "output_phases_rad": [
+        2.387472864158685,
+        -0.4327503215774002,
+        1.6853591767099374,
+        1.0590034611868737
+      ],
+      "pulse_sha256": "1750d09a298f679030ae5565a6f78994433c043fc7a5ea85911d560c3a3aaa2b"
+    },
+    {
+      "gate": "cz",
+      "qubits": [
+        "q2",
+        "q3"
+      ],
+      "schedule": {
+        "duration_ns": 76.289,
+        "flux": [
+          {
+            "coupler": "c23",
+            "amplitude_Phi0": 0.1735
+          }
+        ]
+      },
+      "metrics": {
+        "average_gate_fidelity_unconditional": 0.9995137955603086,
+        "mean_leakage": 0.00015444766019279133,
+        "worst_input_leakage": 0.0006041311463420573,
+        "conditional_phases": {
+          "00": {
+            "theta_rad": -3.1415515646207233,
+            "error_from_pi_rad": 4.108896907009175e-05
+          },
+          "01": {
+            "theta_rad": 3.140397269730261,
+            "error_from_pi_rad": -0.0011953838595322175
+          },
+          "10": {
+            "theta_rad": -3.141551653792971,
+            "error_from_pi_rad": 4.099979682183964e-05
+          },
+          "11": {
+            "theta_rad": 3.14039958880225,
+            "error_from_pi_rad": -0.0011930647875431077
+          }
+        },
+        "input_columns": 16
+      },
+      "output_phases_rad": [
+        -0.5046536342065399,
+        1.1930030696576477,
+        -2.9814642521874353,
+        -2.308362412467709
+      ],
+      "pulse_sha256": "0628e02bd620d91f6926be3b6d4c2f1b0f1a015c62fba8f77b9233e841d7e414"
+    }
+  ]
+}

@@ -21,7 +21,7 @@ readout linewidths, and hardware calibration remain open.
 
 | Check | Result |
 | --- | --- |
-| Test suite | 148 unit and integration tests plus 2 reference tests, run on Linux, macOS, and Windows in CI |
+| Test suite | Unit, integration, and five physics reference checks on Linux, macOS, and Windows in CI |
 | Transmon spectra against scqubits 4.3.1 | Largest level difference 9 × 10⁻¹⁴ GHz over three EC/EJ pairs |
 | Pulse dynamics against QuTiP 5.3.1 | Largest state-amplitude difference 4 × 10⁻¹² for a driven three-mode model (27 states) |
 | Four-channel pulse-to-IQ benchmark | All 5 checks pass in about 13 s on a 2-vCPU cloud VM; a 7 ns pulse raises q0's \|1⟩ population from 5 × 10⁻⁷ to 0.33 |
@@ -64,13 +64,28 @@ Look for `COMPLETE` in the inspection output. On a fresh run, state populations
 and joint measurement probabilities are in
 `run/tasks/task-0000/attempt_0001/output/result.json`. Edit
 `experiment/request.json` to change the pulse amplitude, carrier frequency,
-phase, or initial state and run again in a new directory.
+phase, or initial state and run again in a new directory. Add a `noise`
+object for seeded T1, T2, thermal excitation, white flux noise, or weak-defect
+loss. [Noise parameters and Slurm studies](docs/HPC.md#chain-noise-and-trajectory-studies)
+
+### Replay a calibrated simulator gate
+
+```sh
+uv run --locked emulateqpu gates demo --gate cz --qubits q0 q1 --output cz-request.json
+uv run --locked emulateqpu run cz-request.json --output cz-run
+```
+
+The gate demo uses an assumed circuit with above-qubit couplers and direct
+qubit–qubit coupling. The bundled library also supplies X and SX pulses and can
+compile a supported OpenQASM or IQM circuit into a pulse experiment.
+[Gate calibrations and input formats](docs/GATES.md)
 
 ## Verification and limits
 
 | Check | Evidence |
 | --- | --- |
-| Circuit simulation | CI runs on Linux, macOS, and Windows. `just reference` compares spectra against scqubits and time evolution against QuTiP. [CI workflow](.github/workflows/ci.yml) |
+| Exact idle propagation | A 100 ns wait on the 2,187-state model with 16 inputs took 0.294 s on first use and 2.45 ms with the spectrum cached. The maximum state-amplitude difference from DOP853 was 3.54 × 10⁻¹¹ on one numerical thread. |
+| Circuit simulation | CI runs on Linux, macOS, and Windows. `just reference` compares transmon spectra and ZZ against scqubits, and microwave and flux-pulse dynamics against QuTiP. [CI workflow](.github/workflows/ci.yml) |
 | Electrostatic mesh convergence | The saved-data replay verifies capacitance table hashes and recomputes mesh differences without Palace. The original single-readout geometry exceeded its 2% convergence thresholds at both element orders. [Mesh study and replay](reproducibility/mesh-ladder/README.md) |
 | Slurm execution | A single-node pilot matched five circuit results to serial execution and recovered a killed worker in a separate run. [Pilot and recovery](docs/HPC.md#circuit-study-arrays) |
 
@@ -91,6 +106,18 @@ readout-isolation comparisons, mounted assemblies, and static SQUID flux
 extraction. [Field workflow](docs/FULLWAVE.md) ·
 [Layout controls and isolation comparison](docs/FULLWAVE.md#adjust-the-layout-and-compare-isolation) ·
 [Slurm field jobs](docs/HPC.md) · [Hardware references](docs/HARDWARE_REFERENCES.md)
+
+## Run an experiment from field extraction
+
+```sh
+uv run --locked python -m emulateqpu.fullwave from-extraction reduction extracted-experiment
+uv run --locked emulateqpu run extracted-experiment/experiment.json --output extracted-run
+```
+
+The builder uses the field reduction to bind signed drive-line coefficients
+and fit the idle junction energies. It can also use a matched static
+flux-transfer matrix and field-identified readout modes.
+[Extraction inputs and model scope](docs/FULLWAVE.md#connect-the-rf-model-to-the-pulse-engine)
 
 ## Measure electrostatic mesh convergence
 
@@ -123,8 +150,11 @@ flowchart TD
     M --> N[Palace on one local rank or Slurm]
     N --> Q[Field and mesh qualification]
     Q --> F[EPR spectrum and weak-drive response]
-    N --> E[Electrostatic capacitance baseline]
-    E --> L[Three-mesh convergence screen]
+    N --> E[Electrostatic capacitance and line coefficients]
+    E --> L[Electrostatic mesh convergence]
+    Q --> B[Experiment from extraction]
+    E --> B
+    B --> C
 ```
 
 ## Development and provenance

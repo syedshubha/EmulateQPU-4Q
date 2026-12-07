@@ -78,6 +78,8 @@ def main(argv=None):
     fr=fs.add_parser('render');fr.add_argument('plan',type=Path);fr.add_argument('--output',type=Path,required=True)
     for name in ('submit','status','collect'):
         fs.add_parser(name).add_argument('path',type=Path)
+    from . import gates_cli
+    gates_cli.add_parser(sub)
     args=parser.parse_args(argv)
     try:
         from .contracts import example_request,validate_request
@@ -103,6 +105,7 @@ def main(argv=None):
                 atomic_json(args.output,value)
         elif args.command=='run':value=run_study(read_json(args.request),args.output,backend=args.backend,workers=args.workers,max_retries=args.max_retries)
         elif args.command=='quickstart':value=quickstart(args.output)
+        elif args.command=='gates':value=gates_cli.run_command(args)
         elif args.command=='inspect':value=collect_run(args.path,write=False) if (args.path/'run.json').exists() else inspect_result(args.path)
         elif args.command=='collect':value=collect_run(args.path)
         elif args.command=='resume':
