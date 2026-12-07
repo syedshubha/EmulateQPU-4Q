@@ -119,6 +119,11 @@ and fit the idle junction energies. It can also use a matched static
 flux-transfer matrix and field-identified readout modes.
 [Extraction inputs and model scope](docs/FULLWAVE.md#connect-the-rf-model-to-the-pulse-engine)
 
+Persistent readout programs carry a finite resonator state through waits and
+later pulses. Photon-dependent transitions can change the qubit populations
+during and after readout.
+[Persistent readout](docs/READOUT_MEMORY.md) · [Public reference data](docs/READOUT_CALIBRATION.md)
+
 ## Measure electrostatic mesh convergence
 
 ```sh

@@ -272,9 +272,16 @@ has one scattering entry per tone frequency. The internal loading of individual
 resonators comes from their distinct mode and port participation. Set the incident amplitude of a channel to zero in the request to
 probe spectator response to other tones. The reduced readout instrument integrates each pole's residual field through the declared
 window and checks the end-of-window photon occupation against a configurable
-limit set by `max_residual_photons`, which defaults to 0.0001 per pole. It starts each window from vacuum. Dispersive readout uses frozen
+limit set by `max_residual_photons`, which defaults to 0.0001 per pole.
+The endpoint heterodyne instrument starts each window from vacuum. Dispersive readout uses frozen
 bare levels and separated receiver bands. Keep pole assignments and
 linewidth fits from sufficiently dense, qualified field data.
+
+Add `--persistent-readout-levels` with a JSON map such as `{"q0": 5}` to
+bind selected poles to a joint finite-Fock experiment. The resulting program
+retains the pole state across readout and idle operations. It uses the
+extracted port-to-mode couplings to deliver readout tones.
+[Persistent resonator programs](READOUT_MEMORY.md)
 
 `--radiative-trajectories N` maps the EPR data-mode port losses to local
 Markovian T1 channels. Treat this as a projected radiative-loss approximation

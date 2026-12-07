@@ -136,9 +136,40 @@ def _readout_instrument(model, junction_indices, mapping, amplitude):
     return {"model": "dispersive_qnd_heterodyne", "outcome": "unconditional", "channels": channels}
 
 
+def _persistent_program(schedule, instrument, levels, reference):
+    channels = instrument["channels"]
+    qubits = [channel["reads"] for channel in channels]
+    if not isinstance(levels, dict) or not levels or set(levels)-set(qubits):
+        raise ValueError("Persistent readout levels must map selected readout qubits to Fock basis sizes")
+    selected = [i for i, qubit in enumerate(qubits) if qubit in levels]
+    poles = []
+    drives = []
+    for i in selected:
+        channel = channels[i]
+        pole = channel["field_pole"]
+        tones = pole["incident_tones"]
+        reference_coupling = abs(tones[i]["input_port_coupling"])
+        poles.append({"name": channel["name"], "frequency_GHz": channel["readout_frequency_GHz"],
+                      "levels": levels[qubits[i]], "energy_decay_per_ns": pole["external_kappa_per_ns"],
+                      "input_decay_per_ns": reference_coupling**2,
+                      "dispersive_shifts_MHz": channel["level_shifts_MHz"]})
+        for j in selected:
+            tone = tones[j]
+            gain = tone["input_port_coupling"]/reference_coupling
+            if gain:
+                amplitude = channels[j]["drive_amplitude_sqrt_photons_per_ns"]
+                drives.append({"resonator": channel["name"], "frequency_GHz": tone["frequency_GHz"],
+                               "amplitude_sqrt_photons_per_ns": abs(gain)*amplitude,
+                               "phase_rad": float(np.pi if gain < 0 else 0.)})
+    return {"readout_memory": {"poles": poles, "reference": reference},
+            "operations": [{"op": "evolve", "schedule": schedule},
+                           {"op": "measure", "key": "readout", "qubits": [qubits[i] for i in selected],
+                            "instrument": {"model": "persistent_dispersive", "drives": drives}}]}
+
+
 def from_extraction(artifact, *, mesh_report=None, flux_transfer=None, line_responses=None, targets=None,
                     readout_modes=None, readout_amplitude=.001, schedule=None, radiative_trajectories=None,
-                    allow_synthetic=False):
+                    persistent_readout_levels=None, allow_synthetic=False):
     """Bind the reduced modes, static lines and optional QND readout to a normal request."""
     artifact = Path(artifact)
     model = load_model(artifact)
@@ -196,9 +227,19 @@ def from_extraction(artifact, *, mesh_report=None, flux_transfer=None, line_resp
             raise ValueError("No positive data-mode port loading in the EPR artifact")
         request["noise"] = {"model": "local_markov_trajectories", "trajectories": radiative_trajectories, "modes": modes}
         request["purpose"] += "; local T1 approximation from extracted radiative port losses"
+    if persistent_readout_levels is not None and readout_modes is None:
+        raise ValueError("Persistent readout levels require field-identified readout modes")
     if readout_modes is not None:
         instrument = _readout_instrument(model, junction_indices, readout_modes, readout_amplitude)
-        request["measurement"] = {"qubits": [channel["reads"] for channel in instrument["channels"]], "instrument": instrument}
+        if persistent_readout_levels is None:
+            request["measurement"] = {"qubits": [channel["reads"] for channel in instrument["channels"]],
+                                      "instrument": instrument}
+        else:
+            reference = {"scope": "Field-derived pole model at the solved bias", "design_sha256": model["design_sha256"],
+                         "model_sha256": identities["model.json"], "synthetic": model["synthetic"],
+                         "epr_mode_ids": readout_modes}
+            request["program"] = _persistent_program(request.pop("schedule"), instrument, persistent_readout_levels, reference)
+            request["measurement"] = None
     else:
         request["measurement"] = {"qubits": list(DATA_QUBITS), "instrument": {"model": "ideal_projective"}}
     return validate_request(request)

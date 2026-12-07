@@ -332,13 +332,15 @@ def ideal_outcomes(model, qubits, basis='local_levels', resolution='computationa
     raise ValueError('basis must be local_levels or dressed_computational')
 
 
-def apply_ideal(branch, outcomes):
+def apply_ideal(branch, outcomes, *, spectator_dimension=1):
     res = []
+    rows, columns = branch.V.shape
+    vectors = branch.V.reshape(rows//spectator_dimension, columns*spectator_dimension)
     for label, kind, data in outcomes:
-        if kind == 'mask': V = branch.V*data[:, None]
-        elif kind == 'vec': V = data@(data.conj().T@branch.V)
-        else: V = branch.V-data@(data.conj().T@branch.V)
-        res.append((label, branch.copy(V=V)))
+        if kind == 'mask': V = vectors*data[:, None]
+        elif kind == 'vec': V = data@(data.conj().T@vectors)
+        else: V = vectors-data@(data.conj().T@vectors)
+        res.append((label, branch.copy(V=V.reshape(rows, columns))))
     return res
 
 

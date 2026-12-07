@@ -230,7 +230,9 @@ def _run_request(request, output, *, resume_from=None, stop_after_stages=None, d
     summary=_summary(model,result,r);complete=result['complete']
     observed=process_peak_rss_bytes()
     operation_checks=[x.get('evolution',[]) for x in result['trace']]
-    norm_errors=[float(item.get('norm_error',0.)) for group in operation_checks for item in group if 'quantum_jumps' not in item]
+    joint_readout='joint_branches' in result
+    norm_errors=[float(item.get('norm_error',0.)) for group in operation_checks for item in group
+                 if 'quantum_jumps' not in item]
     trajectory_errors=[float(item['norm_error']) for group in operation_checks for item in group if 'quantum_jumps' in item]
     max_norm_error=max(norm_errors,default=0.)
     checks={'probability_error':result['probability_error'],
@@ -241,12 +243,21 @@ def _run_request(request, output, *, resume_from=None, stop_after_stages=None, d
             'propagation_norm_Gram_pass':bool(np.isfinite(norm_errors).all() and max_norm_error<=1e-7),
             'encoding_gram_error':model.analysis.get('encoding_gram_error'),
             'operation_checks':operation_checks}
-    if r.get('noise') is not None:
+    if joint_readout:
+        joint_errors = [float(item['norm_error']) for group in operation_checks for item in group]
+        checks['maximum_propagation_norm_Gram_error'] = None
+        checks['propagation_norm_Gram_tolerance'] = None
+        checks['propagation_norm_Gram_pass'] = None
+        checks['maximum_joint_density_trace_error'] = max(joint_errors, default=0.)
+        checks['joint_density_trace_pass'] = bool(np.isfinite(joint_errors).all()
+                                                 and checks['maximum_joint_density_trace_error'] <= 1e-7)
+    elif r.get('noise') is not None:
         checks['maximum_trajectory_trace_error']=max(trajectory_errors,default=0.)
         checks['trajectory_trace_pass']=bool(np.isfinite(trajectory_errors).all() and checks['maximum_trajectory_trace_error']<=1e-7)
         if summary['metrics']['unconditional_gate_fidelity'] is not None:
             summary['metrics']['estimator']='Monte Carlo over joint labelled-input trajectories'
-    ok=checks['probability_conserved'] and checks['propagation_norm_Gram_pass'] and checks.get('trajectory_trace_pass',True)
+    trace_ok = checks['joint_density_trace_pass'] if joint_readout else checks['propagation_norm_Gram_pass']
+    ok=checks['probability_conserved'] and trace_ok and checks.get('trajectory_trace_pass',True)
     public={'schema':'emulateqpu.result.v1','status':('PASS' if ok else 'FAIL') if complete else 'CHECKPOINTED',
             'complete':complete,'request_sha256':identity,'input_sha256':identity,
             'model_sha256':digest(model.identity()),'model_identity':model.identity(),
@@ -265,7 +276,22 @@ def _run_request(request, output, *, resume_from=None, stop_after_stages=None, d
             'scientific_qualification':{'calibrated':r.get('calibration') is not None,'numerical_convergence':False,
                 'physical_validation':False,'scope':'Completed finite-model calculation; no automatic physical or convergence qualification'},
             'payload_sha256':{name:file_hash(out/name) for name in ('request.json','plan.json','model.json','model.npz','states.npz')}}
-    if r.get('noise') is not None:
+    if joint_readout:
+        joint_meta, joint_arrays = _encode_branches(result['joint_branches'])
+        joint_payload = 'readout_states.npz'
+        _npz_atomic(out/joint_payload, joint_arrays)
+        public['payload_sha256'][joint_payload] = file_hash(out/joint_payload)
+        public['readout'] = {'state_payload': joint_payload, 'basis': result['readout_basis'],
+                             'branch_metadata': joint_meta, 'branch_photons': result['readout_photons']}
+        spec = r['program']['readout_memory']
+        if 'reference' in spec:
+            public['readout']['reference'] = spec['reference']
+        public['backend'] = 'chain-scipy-joint-readout-density'
+        public['approximations'][-1] = 'Persistent finite-Fock dispersive resonators with Markov loss and optional photon-dependent transitions'
+        if r.get('noise') is not None:
+            public['noise'] = {'model': 'deterministic_local_markov', 'modes': r['noise'].get('modes', {}),
+                               'flux_noise_Phi0_sqrt_ns': r['noise'].get('flux_noise_Phi0_sqrt_ns', {})}
+    elif r.get('noise') is not None:
         public['noise']={**r['noise'],'trajectories':r['noise'].get('trajectories',1),'seed':r.get('seed',0)}
         public['approximations'].append('Stochastic local Markov baths; channel trace preservation holds in the ensemble')
     atomic_json(out/'result.json',public);return public

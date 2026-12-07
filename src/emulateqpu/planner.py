@@ -104,6 +104,16 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
                 raise ValueError('Excitation cap excludes declared encoding '+b)
         operations=r['program']['operations'] if 'program' in r else [{'op':'evolve','schedule':r['schedule']}]
         if r.get('measurement') is not None: operations=[*operations,{'op':'measure',**r['measurement']}]
+        readout = r.get('program', {}).get('readout_memory')
+        photon_dimension = 1
+        if readout is not None:
+            from ._engine.readout_memory import MAX_JOINT_DIMENSION
+
+            photon_dimension = math.prod(pole['levels'] for pole in readout['poles'])
+            joint_dimension = D*photon_dimension
+            if joint_dimension > MAX_JOINT_DIMENSION:
+                raise ValueError(f'Joint circuit and readout basis dimension {joint_dimension} exceeds {MAX_JOINT_DIMENSION}')
+            counts['cavity'] = len(readout['poles'])
         branches=1; qnd_response_workspace=0
         for op in operations:
             if op.get('op')=='measure':
@@ -131,7 +141,8 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
                     qnd_response_workspace+=response_bytes
                 if inst.get('model','ideal_projective')=='ideal_projective':
                     branches*=math.prod(dims[labels.index(q)] for q in op['qubits']) if inst.get('resolution')=='all_levels' else 2**nq+1
-                elif inst.get('outcome','classified')=='classified': branches*=2**nq
+                elif inst.get('model')=='dispersive_qnd_heterodyne' and inst.get('outcome','classified')=='classified':
+                    branches*=2**nq
         maximum=r['resources'].get('max_branches',64)
         if branches>maximum: raise ValueError('Estimated branches exceed declared max_branches')
         if columns>r['resources'].get('max_columns',100000): raise ValueError('Input columns exceed declared limit')
@@ -143,7 +154,7 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
         from emulateqpu._engine.model import DENSE_ENCODING_LIMIT
         dense_encoding=64*D*D if D<=DENSE_ENCODING_LIMIT and m['encoding']['kind']=='dressed' else 16*D*128
         noise = r.get('noise')
-        trajectories = noise.get('trajectories', 1) if noise is not None else 1
+        trajectories = noise.get('trajectories', 1) if noise is not None and readout is None else 1
         factors=columns*trajectories;maximum_factors=factors
         for op in operations:
             if op.get('op')=='measure' and op.get('instrument',{}).get('model')=='dispersive_qnd_heterodyne': factors*=D
@@ -164,6 +175,11 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
             maximum_factors=max(maximum_factors,factors)
         factor_bytes=16*D*maximum_factors+16*maximum_factors**2
         branch_state=branches*max(factor_bytes*4,state*4)
+        readout_workspace=0
+        if readout is not None:
+            density_bytes=16*joint_dimension**2
+            branch_state=max(branch_state, branches*4*density_bytes)
+            readout_workspace=32*density_bytes
         schedules = [op.get('schedule', op.get('concurrent')) for op in operations if op.get('op') in ('evolve', 'measure')]
         can_idle = (any(op.get('op') == 'wait' or op.get('condition') is not None for op in operations)
                     or any(s is None or not (s.get('drives') or s.get('flux')) for s in schedules))
@@ -174,7 +190,8 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
             lifetime_terms = sum(2*dims[labels.index(label)]+1 for label in noise.get('modes', {}))
             flux_terms = sum(2*dims[labels.index(label)]**2 for label in noise.get('flux_noise_Phi0_sqrt_ns', {}))
             noisy_operators = 32*D*(1+lifetime_terms+flux_terms)
-        workspace=24*state+max(dense_encoding,idle_spectral)+branch_state+qnd_response_workspace+solver_history+noisy_operators
+        workspace=(24*state+max(dense_encoding,idle_spectral)+branch_state+qnd_response_workspace
+                   +solver_history+noisy_operators+readout_workspace)
         checkpoint_count=len(operations)+sum(op.get('condition') is not None for op in operations)
         request_json_bytes=len(json.dumps(r,allow_nan=False).encode())
         model_export=operator+encoding+8*D*(len(dims)+3)+24*sum(d*d for d in dims)
@@ -193,6 +210,9 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
                    'branch_factor_columns_upper_bound':maximum_factors,'operator_nnz_upper_estimate':nnz_bound,
                    'idle_spectral_workspace_bytes':idle_spectral,'propagated_samples_workspace_bytes':solver_history,
                    'trajectory_replicates':trajectories,'bath_operators_bytes':noisy_operators,'saved_samples':r['solver']['samples']}
+        if readout is not None:
+            estimates.update(readout_joint_dimension=joint_dimension, readout_photon_dimension=photon_dimension,
+                             readout_workspace_bytes=readout_workspace)
         if output>r['resources'].get('max_output_mb',1024)*1024**2: raise ValueError('Output estimate exceeds budget')
         carrier_work = _carrier_work(operations)
     per=int(peak);aggregate=workers*per

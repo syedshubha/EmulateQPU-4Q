@@ -19,3 +19,16 @@ MFEM and nlohmann/json and the matching Palace source headers.
 
 Installed dependencies may carry additional upstream terms and notices. Palace,
 MFEM, the MPI runtime, and solver outputs are obtained or generated separately.
+
+The bundled `examples/wang_2026_qa_fig2b.json` and
+`examples/wang_2026_qa_fig8e.json` are the unmodified `data/fig2_IDSphotons.json`
+and `data/figS1_ACSS_photons.json` from Zihao Wang, Benjamin D’Anjou, Philippe
+Gigon, Alexandre Blais, and Machiel S. Blok, data for *Probing Excited-State
+Dynamics of Transmon Ionization*, under CC BY 4.0. [Data deposit](https://doi.org/10.5281/zenodo.18736316)
+· [Publication](https://doi.org/10.1103/8tdv-hgmb)
+
+`examples/connolly_2025_fig2e_markers.json` is a vector-marker transcription
+from Fig. 2(e) of Thomas Connolly and coauthors, *Full characterization of
+measurement-induced transitions of a superconducting qubit*, under CC BY 4.0.
+The transcription selects the measured markers and records their coordinates
+for the rate fit. [Source and license](https://arxiv.org/html/2506.05306v1)

@@ -274,6 +274,36 @@ class FullwaveTests(unittest.TestCase):
         self.assertNotEqual(readout["receiver_linear_background_IQ"][0], [0., 0.])
         self.assertLess(readout["max_end_pole_photons"], readout["residual_photon_limit"])
 
+    def test_extraction_builds_persistent_field_pole_program(self):
+        from emulateqpu.api import run_request
+        from emulateqpu.fullwave.extraction import from_extraction
+
+        self.design, _ = design.four_qubit_design(readout_topology="shared")
+        coarse, fine, overlap, _, _ = self._inputs()
+        artifact = self.root / "persistent-artifact"
+        self.assertTrue(reduction.qualify_reduction(coarse, fine, overlap, artifact, synthetic=True)["passed"])
+        modes = dict(zip(design.DATA_QUBITS, range(8, 12), strict=True))
+        request = from_extraction(artifact, readout_modes=modes, readout_amplitude=.07,
+                                  persistent_readout_levels={"q0": 2}, allow_synthetic=True)
+        memory = request["program"]["readout_memory"]
+        pole, = memory["poles"]
+        self.assertEqual(pole["levels"], 2)
+        self.assertNotEqual(pole["dispersive_shifts_MHz"]["q1"][1], 0.)
+        self.assertGreater(pole["input_decay_per_ns"], 0.)
+        memory["transitions"] = [{"qubit": "q1", "resonator": "r_q0", "from_level": 0, "to_level": 2,
+                                  "rates_per_ns": [0., .04]}]
+        read = request["program"]["operations"][-1]["instrument"]
+        read.update(duration_ns=2., drive_duration_ns=1.)
+        result = run_request(request, self.root / "persistent-experiment")
+        self.assertEqual(result["status"], "PASS")
+        self.assertTrue(result["checks"]["joint_density_trace_pass"])
+        self.assertTrue(result["readout"]["reference"]["synthetic"])
+        self.assertGreater(result["readout"]["branch_photons"][0]["r_q0"]["mean_photons"], 0.)
+        self.assertGreater(result["summary"]["bare_level_populations"]["q1"][2], 0.)
+        evolution, = result["trace"][-1]["evolution"]
+        self.assertGreater(sum(evolution["measurement_transition_events"].values()), 0.)
+        self.assertTrue(evolution["cap_excluded_transition_exposure"])
+
     def test_failed_holdout_keeps_report_and_withholds_model(self):
         coarse, fine, overlap, _, _ = self._inputs(holdout_gain=.25)
         artifact = self.root / "failed"

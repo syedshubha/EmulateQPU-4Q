@@ -201,14 +201,20 @@ def validate_request(request):
             raise ValueError('Topology edges must join two distinct mode labels')
     light = SimpleNamespace(cell=c, data_modes=tuple(i for i,x in enumerate(c['mode_roles']) if x=='data'),
                             coupler_modes=tuple(i for i,x in enumerate(c['mode_roles']) if x=='coupler'))
-    from emulateqpu._engine.program import measurement_interval_ns
+    from emulateqpu._engine.program import PERSISTENT_READOUT, measurement_interval_ns, validate_readout_memory_program
+    persistent = 'readout_memory' in r.get('program', {})
+
     def check_measurement(op):
         measurement_interval_ns(op)
         qs=op.get('qubits')
         data_labels=[q for q,role in zip(c['mode_labels'],c['mode_roles']) if role=='data']
         if not isinstance(qs,list) or not qs or len(qs)!=len(set(qs)) or set(qs)-set(data_labels): raise ValueError('Measurement needs unique data labels')
         inst=op.get('instrument',{})
-        if inst.get('model','ideal_projective') not in ('ideal_projective','dispersive_qnd_heterodyne'): raise ValueError('Unsupported measurement model')
+        name = inst.get('model','ideal_projective')
+        if name not in ('ideal_projective','dispersive_qnd_heterodyne',PERSISTENT_READOUT):
+            raise ValueError('Unsupported measurement model')
+        if name == PERSISTENT_READOUT and not persistent:
+            raise ValueError('Persistent readout requires program.readout_memory')
         if 'channels' in inst and (not isinstance(inst['channels'],list) or not 1<=len(inst['channels'])<=9): raise ValueError('Effective QND supports one to nine declared channels')
         if inst.get('outcome','classified') not in ('unconditional','classified','record'): raise ValueError('Unsupported QND outcome mode')
         if inst.get('outcome')=='record' and (len(initial['labels'])!=1 or r.get('metrics')): raise ValueError('Continuous record is one selected trajectory, not an unconditional multi-input channel')
@@ -220,7 +226,12 @@ def validate_request(request):
         if not isinstance(p.get('operations'),list) or not 1 <= len(p['operations']) <=64:
             raise ValueError('Program needs 1..64 operations')
         if p.get('initial') is not None: raise ValueError('Use request.initial for the program input')
-        if set(p)-{'schema','operations','feedback_latency_ns','max_branches','compress_tol','prune_probability','regions','solver','purpose'}: raise ValueError('Unknown program field')
+        if set(p)-{'schema','operations','feedback_latency_ns','max_branches','compress_tol','prune_probability',
+                   'regions','solver','purpose','readout_memory'}: raise ValueError('Unknown program field')
+        if persistent:
+            if len(initial['labels']) != 1 or r.get('metrics'):
+                raise ValueError('Persistent readout needs one selected input state per request')
+            validate_readout_memory_program(c, dims, p)
         if 'solver' in p and p['solver']!={k:r['solver'][k] for k in ('rtol','atol','samples')}: raise ValueError('Declare one authoritative solver in request.solver')
         if 'max_branches' in p and p['max_branches']!=r['resources'].get('max_branches',64): raise ValueError('Program and resource branch limits must agree')
         known_keys=set();prior_branching=False
@@ -236,7 +247,10 @@ def validate_request(request):
             if op.get('op')=='measure':
                 instrument=op.get('instrument',{})
                 if instrument.get('outcome')=='record' and prior_branching: raise ValueError('Continuous record requires one unbranched trajectory')
-                if instrument.get('model','ideal_projective')=='ideal_projective' or instrument.get('outcome','classified')=='classified': prior_branching=True
+                instrument_name = instrument.get('model','ideal_projective')
+                if (instrument_name == 'ideal_projective'
+                        or (instrument_name == 'dispersive_qnd_heterodyne' and instrument.get('outcome','classified')=='classified')):
+                    prior_branching=True
                 if not isinstance(op.get('key'),str) or not op['key'] or op['key'] in known_keys: raise ValueError('Unique measurement key required')
                 known_keys.add(op['key'])
             if op.get('op')=='virtual_z' and op.get('qubit') not in [q for q,role in zip(c['mode_labels'],c['mode_roles']) if role=='data']: raise ValueError('Virtual Z requires a data label')

@@ -115,7 +115,20 @@
       "type": "object"
     },
     "program": {
-      "type": "object"
+      "type": "object",
+      "properties": {
+        "readout_memory": {
+          "type": "object",
+          "description": "Explicit finite-Fock resonator model shared by all windows in the program",
+          "required": ["poles"],
+          "properties": {
+            "poles": {"type": "array", "minItems": 1, "maxItems": 4},
+            "transitions": {"type": "array"},
+            "reference": {"type": "object"}
+          },
+          "additionalProperties": false
+        }
+      }
     },
     "measurement": {
       "type": [
