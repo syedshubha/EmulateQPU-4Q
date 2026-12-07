@@ -10,7 +10,7 @@ from scipy.special import erf
 from threadpoolctl import threadpool_limits
 
 from .contracts import calibration_binding, example_request, validate_request
-from .gate_demo import gate_demo_request
+from .gate_demo import gate_demo_request, low_zz_cz_request
 from .gates import GATE_LIBRARY_SCHEMA, calibrated_pulse_digest, demo_calibrations, gate_target
 from ._engine.evolve import VOLTAGE_TO_GHZ_PER_UV, propagate_states, validate_schedule_v2
 from ._engine.metrics import conditional_phases, gate_metrics, single_index
@@ -209,8 +209,9 @@ def calibrate_gate(gate, qubits, *, template=None, refit=False, duration=None, a
         raise ValueError('Gate calibration requires the complete dressed encoding in the target template')
     positions = [data.index(q) for q in qubits]
     solver = {key: request['solver'][key] for key in ('rtol', 'atol')}
-    bundle = demo_calibrations()
-    same_binding = calibration_binding(request) == bundle['binding_sha256']
+    binding = calibration_binding(request)
+    bundle = demo_calibrations(low_zz_cz=binding == calibration_binding(low_zz_cz_request()))
+    same_binding = binding == bundle['binding_sha256']
     matching = next((row for row in bundle['gates'] if row['gate'] == gate and row['qubits'] == qubits), None)
     customized = any(value is not None for value in (duration, amplitude, drive_line, flux_line, coupler)) or fit_duration
     replay = same_binding and not (refit or customized)
@@ -261,7 +262,7 @@ def calibrate_gate(gate, qubits, *, template=None, refit=False, duration=None, a
            'output_phases_rad': results['output_phases_rad']}
     row['pulse_sha256'] = calibrated_pulse_digest(row)
     return {
-        'schema': GATE_LIBRARY_SCHEMA, 'binding_sha256': calibration_binding(request), 'data_labels': data,
+        'schema': GATE_LIBRARY_SCHEMA, 'binding_sha256': binding, 'data_labels': data,
         'idle_frequencies_GHz': idle.tolist(), 'source': source,
         'gates': [row],
     }

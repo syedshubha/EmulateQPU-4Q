@@ -26,12 +26,15 @@ def add_parser(commands):
             source.add_argument('--cell', type=Path, help='Explicit chain cell JSON, including extracted cells')
             if name == 'template':
                 source.add_argument('--low-zz', action='store_true', help='Select the reduced idle-ZZ reference circuit')
+                source.add_argument('--low-zz-cz', action='store_true', help='Select the circuit and basis for the quiet q0–q1 CZ')
                 source.add_argument('--from-request', type=Path, help='Promote an existing chain request to a gate template')
             else:
                 source.add_argument('--template', type=Path, help='Experiment with a complete dressed encoding')
             command.add_argument('--dimensions', nargs='+', type=int, help='Retained dimensions when using --cell')
             command.add_argument('--excitation-cap', type=int, help='Optional excitation cap for the supplied circuit')
-        if name == 'calibrate':
+        if name == 'calibrations':
+            command.add_argument('--low-zz-cz', action='store_true', help='Export the quiet q0–q1 CZ calibration')
+        elif name == 'calibrate':
             command.add_argument('--refit', action='store_true', help='Fit a new pulse starting from the bundled parameters')
             command.add_argument('--duration-ns', type=float, help='Pulse duration or seed with --fit-duration')
             command.add_argument('--amplitude', type=float, help='Amplitude seed in GHz, µV, Φ0, or mA for the selected control')
@@ -50,7 +53,7 @@ def add_parser(commands):
 
 
 def run_command(args):
-    from .gate_demo import gate_demo_request, low_zz_demo_request
+    from .gate_demo import gate_demo_request, low_zz_cz_request, low_zz_demo_request
     from .gate_inputs import parse_iqm, parse_qasm
     from .gates import compile_gates, demo_calibrations
 
@@ -72,9 +75,12 @@ def run_command(args):
         elif args.dimensions is not None or args.excitation_cap is not None:
             raise ValueError('Basis overrides require --cell or --from-request')
     if args.gates_command == 'template':
-        value = low_zz_demo_request() if args.low_zz else (template or gate_demo_request())
+        if args.low_zz_cz:
+            value = low_zz_cz_request()
+        else:
+            value = low_zz_demo_request() if args.low_zz else (template or gate_demo_request())
     elif args.gates_command == 'calibrations':
-        value = demo_calibrations()
+        value = demo_calibrations(low_zz_cz=args.low_zz_cz)
     elif args.gates_command in ('demo', 'calibrate'):
         count = 2 if args.gate == 'cz' else 1
         if args.gates_command == 'calibrate':

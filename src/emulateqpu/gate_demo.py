@@ -74,3 +74,16 @@ def low_zz_demo_request():
     )
     cell['provenance'].pop('bare_qubit_coupler_exchange_targets_MHz')
     return request
+
+
+def low_zz_cz_request():
+    """Use the retained circuit characterized by the quiet q0–q1 CZ replay."""
+    request = low_zz_demo_request()
+    request['name'] = 'low-zz-cz-q0-q1'
+    request['purpose'] = 'Assumed quiet four-qubit circuit for replaying the q0–q1 CZ'
+    request['model'].update(dimensions=[4, 12, 4, 4, 4, 4, 4], excitation_cap=6, cap_exempt=['c01'])
+    request['device']['cell']['assumptions']['scope'] = (
+        'Coherent finite circuit with 12 levels on c01, four per other mode, and a c01-exempt excitation cap of six')
+    request['solver'].update(rtol=1e-7, atol=1e-8)
+    request['resources']['wall_time_s'] = 1800
+    return request

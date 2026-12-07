@@ -10,7 +10,7 @@ from emulateqpu._engine import measurement
 from emulateqpu._engine.fixtures import demo_cell
 from emulateqpu._engine.model import build_model, static_zz_MHz
 from emulateqpu.gate_calibration import calibrate_gate, gate_template_from_cell, gate_template_from_request
-from emulateqpu.gate_demo import gate_demo_request, low_zz_demo_request
+from emulateqpu.gate_demo import gate_demo_request, low_zz_cz_request, low_zz_demo_request
 from emulateqpu.gate_inputs import parse_iqm, parse_qasm
 from emulateqpu.gates import compile_gates, demo_calibrations
 from emulateqpu.planner import plan_request
@@ -139,6 +139,22 @@ class GateTests(unittest.TestCase):
             model = build_model(template['device']['cell'], dimensions)
         zz = static_zz_MHz(model)
         np.testing.assert_allclose([1000*zz[f'q{k}-q{k+1}'] for k in range(3)], [-.662, -.615, -.588], atol=.001)
+
+    def test_quiet_cz_library_replays_only_its_active_basis(self):
+        template = low_zz_cz_request()
+        library = demo_calibrations(low_zz_cz=True)
+        source, = library['gates']
+        circuit = [{'gate': 'cz', 'qubits': ['q0', 'q1']}]
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            compile_gates(low_zz_demo_request(), library, circuit)
+        replay = compile_gates(template, library, circuit)
+        self.assertEqual(plan_request(replay)['dimension'], 9072)
+        self.assertEqual(calibration_binding(replay), library['binding_sha256'])
+        self.assertEqual(replay['initial']['labels'], template['model']['encoding']['labels'])
+        with patch('emulateqpu.gate_calibration._block', return_value=np.eye(16)) as block:
+            result = calibrate_gate('cz', ['q0', 'q1'], template=template)
+        self.assertEqual(result['gates'][0]['pulse_sha256'], source['pulse_sha256'])
+        self.assertEqual(block.call_count, 1)
 
     def test_unsupported_qasm_and_wrong_model(self):
         with self.assertRaisesRegex(ValueError, 'Unsupported OpenQASM'):

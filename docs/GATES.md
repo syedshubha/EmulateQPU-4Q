@@ -172,22 +172,6 @@ changes that pair's ZZ from −0.686 kHz to −16.310 kHz or −16.609 kHz,
 respectively. The quiet point is a local maximum of signed ZZ near the
 specified term. The nominal residual remains finite.
 
-Idle ZZ convergence only checks the parked circuit. A q0–q1 test pulse with
-a 0.296 \(\Phi_0\) excursion and 115.226 ns duration achieved 99.976% in
-the isolated three-mode model at four levels per mode. Raising the local
-dimensions to (6, 8, 6) gave 57.22% on the same waveform. During this
-excursion the coupler softens enough that its eigenstates spread into higher
-levels of its idle basis. Check the active coupler's truncation separately
-when fitting a CZ.
-
-On the same three modes, reducing the excursion to 0.284 \(\Phi_0\) gave a
-142.974474 ns CZ candidate. With levels ordered q0, c01 and q1, the modeled
-fidelity was 99.98921% at (5, 12, 5) and 99.98921% at (6, 14, 6), with mean
-leakage of \(1.08\times10^{-4}\). The conditional phase changed by
-\(1.20\times10^{-4}\) rad between those truncations. These are isolated-pair
-results. The full-chain gate also requires characterization across the two
-spectator qubits.
-
 | Retained local levels | q0–q1 ZZ (kHz) | q1–q2 ZZ (kHz) | q2–q3 ZZ (kHz) |
 | --- | ---: | ---: | ---: |
 | Original demo, 3 | −57.166 | −57.117 | −36.521 |
@@ -214,3 +198,46 @@ with threadpool_limits(limits=1):
         print(levels, method, [1000*zz[f'q{k}-q{k+1}'] for k in range(3)])
 PY
 ```
+
+### Replay the quiet q0–q1 CZ
+
+Idle ZZ convergence only checks the parked circuit. A q0–q1 test pulse with
+a 0.296 \(\Phi_0\) excursion and 115.226 ns duration achieved 99.976% in
+the isolated three-mode model at four levels per mode. Raising the local
+dimensions to (6, 8, 6) gave 57.22% on the same waveform. During this
+excursion the coupler softens enough that its eigenstates spread into higher
+levels of its idle basis. Check the active coupler's truncation separately
+when fitting a CZ.
+
+On the same three modes, reducing the excursion to 0.284 \(\Phi_0\) gave a
+142.974474 ns CZ candidate. With levels ordered q0, c01 and q1, the modeled
+fidelity was 99.98921% at (5, 12, 5) and 99.98921% at (6, 14, 6), with mean
+leakage of \(1.08\times10^{-4}\). The conditional phase changed by
+\(1.20\times10^{-4}\) rad between those truncations. These are isolated-pair
+results. The seven-mode replay accounts for the two spectator qubits.
+
+The supplied 145.67 ns waveform uses a 0.284 \(\Phi_0\) excursion on c01.
+Its active template retains 12 levels on c01 and four on each other mode.
+The six-excitation cap excludes c01 from its count, leaving 9,072 basis
+states. The gate replay propagated all 16 computational inputs and achieved
+99.99145% unconditional average fidelity. Mean and worst-input leakage
+were \(4.79\times10^{-5}\) and \(1.34\times10^{-4}\). The largest conditional
+phase error was 0.00828 rad across the four spectator configurations.
+
+```sh
+uv run --locked emulateqpu gates template --low-zz-cz --output quiet-cz-template.json
+uv run --locked emulateqpu gates calibrations --low-zz-cz --output quiet-cz-library.json
+printf '%s\n' '{"instructions":[{"gate":"cz","qubits":["q0","q1"]}]}' > quiet-cz.json
+uv run --locked emulateqpu gates compile quiet-cz.json --format gates \
+  --template quiet-cz-template.json --calibrations quiet-cz-library.json --output quiet-cz-request.json
+uv run --locked emulateqpu run quiet-cz-request.json --output quiet-cz-run
+```
+
+The library contains this one CZ. Recharacterize its saved waveform and
+frame with `gates calibrate --template quiet-cz-template.json --gate cz
+--qubits q0 q1 --output quiet-cz-replay.json`. Full-input propagation took
+about 10.5 minutes on one local CPU thread. All pulse metrics apply to the
+declared mixed-level, capped simulation. In a separate instantaneous-basis
+check at the plateau, removing the cap changed the spectator-conditioned
+ZZ rates by at most 16 kHz. Full pulse convergence across excitation caps
+remains to be checked.

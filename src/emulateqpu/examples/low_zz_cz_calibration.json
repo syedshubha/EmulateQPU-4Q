@@ -1,0 +1,117 @@
+{
+  "binding_sha256": "1002bd398329f1dbfca1a3bed0c34d17d2b166e847ebfed2eeb4a1da73f99c49",
+  "data_labels": [
+    "q0",
+    "q1",
+    "q2",
+    "q3"
+  ],
+  "gates": [
+    {
+      "gate": "cz",
+      "metrics": {
+        "average_gate_fidelity_unconditional": 0.999914457039665,
+        "computational_offdiagonal_probability": 2.5149083487496097e-08,
+        "conditional_phases": {
+          "00": {
+            "error_from_pi_rad": 0.0034740605862569004,
+            "theta_rad": -3.138118593003536
+          },
+          "01": {
+            "error_from_pi_rad": -0.006571734878313418,
+            "theta_rad": 3.1350209187114797
+          },
+          "10": {
+            "error_from_pi_rad": -0.008283754404680543,
+            "theta_rad": 3.1333088991851126
+          },
+          "11": {
+            "error_from_pi_rad": 0.005956271537892266,
+            "theta_rad": -3.1356363820519015
+          }
+        },
+        "input_columns": 16,
+        "leakage_per_input": [
+          -2.4424906541753444e-15,
+          2.560174294785611e-13,
+          7.438494264988549e-14,
+          4.363176486776865e-14,
+          6.002047130415633e-05,
+          6.0020545010863735e-05,
+          6.003116676445153e-05,
+          6.044783315228841e-05,
+          2.4619754568355745e-08,
+          2.4741277027118258e-08,
+          2.4631194417423785e-08,
+          2.5808505221824873e-08,
+          0.0001290930920351263,
+          0.00012860484333199196,
+          0.0001339972830550762,
+          0.00013444811442053783
+        ],
+        "mean_leakage": 4.7922696886026905e-05,
+        "numerical_evidence": {
+          "engine": "parity-block flux-only DOP853 on arbitrary vectors (v2 schedule)",
+          "nfev": 432580,
+          "norm_error": 1.8662849043948881e-13,
+          "schedule_sha256": "6987c56bb51ebc33aef0d13fb92cbac1aa48b698573189ec2d0bbec9844aa373"
+        },
+        "output_phases_rad": [
+          -2.802976973118076,
+          -1.968259232549612,
+          -2.239637078873109,
+          3.0341347405089962
+        ],
+        "spectator_conditioned_pair": {
+          "00": {
+            "fidelity": 0.9999508845130883,
+            "survival": 0.9999527152910193
+          },
+          "01": {
+            "fidelity": 0.9999463376332962,
+            "survival": 0.9999528372890074
+          },
+          "10": {
+            "fidelity": 0.9999419478302736,
+            "survival": 0.9999514865665038
+          },
+          "11": {
+            "fidelity": 0.9999080021227286,
+            "survival": 0.9999512693824346
+          }
+        },
+        "startup_basis_dimension": 9072,
+        "worst_input_leakage": 0.00013444811442053783,
+        "worst_state_leakage": 0.0001344481144224252
+      },
+      "output_phases_rad": [
+        -2.802976973118076,
+        -1.968259232549612,
+        -2.239637078873109,
+        3.0341347405089962
+      ],
+      "pulse_sha256": "b82075e97ff55c5a191f1415ff3de1d9b8df27508ed510db3f55633842b0af10",
+      "qubits": [
+        "q0",
+        "q1"
+      ],
+      "schedule": {
+        "duration_ns": 145.67,
+        "flux": [
+          {
+            "amplitude_Phi0": 0.284,
+            "coupler": "c01"
+          }
+        ]
+      }
+    }
+  ],
+  "idle_frequencies_GHz": [
+    4.803323713637969,
+    5.255755220121407,
+    4.897071801697774,
+    5.413037018321169
+  ],
+  "schema": "emulateqpu.gate-library.v1",
+  "source": "Simulated full-input process characterization on the retained quiet four-qubit circuit"
+}

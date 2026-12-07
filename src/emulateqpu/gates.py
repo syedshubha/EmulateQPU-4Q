@@ -16,8 +16,9 @@ GATE_LIBRARY_SCHEMA = 'emulateqpu.gate-library.v1'
 PRIMITIVES = {'x': 1, 'sx': 1, 'cz': 2, 'rz': 1}
 
 
-def demo_calibrations():
-    return json.loads(files('emulateqpu').joinpath('examples', 'gate_demo_calibrations.json').read_text())
+def demo_calibrations(*, low_zz_cz=False):
+    filename = 'low_zz_cz_calibration.json' if low_zz_cz else 'gate_demo_calibrations.json'
+    return json.loads(files('emulateqpu').joinpath('examples', filename).read_text(encoding='utf-8'))
 
 
 def calibrated_pulse_digest(row):
