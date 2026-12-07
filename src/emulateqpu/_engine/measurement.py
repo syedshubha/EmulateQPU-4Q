@@ -343,9 +343,10 @@ def apply_ideal(branch, outcomes):
 
 
 # ------------------------------------------------------------------ dispersive QND heterodyne
-QND_KEYS = {'model', 'basis', 'duration_ns', 'drive_duration_ns', 'response_order', 'max_photons', 'channels'}
+QND_KEYS = {'model', 'basis', 'duration_ns', 'drive_duration_ns', 'response_order', 'max_photons', 'channels', 'max_residual_photons'}
 CHANNEL_KEYS = {'name', 'reads', 'readout_frequency_GHz', 'filter_frequency_GHz', 'drive_frequency_GHz', 'coupling_MHz',
-                'filter_kappa_per_ns', 'drive_amplitude_sqrt_photons_per_ns', 'efficiency', 'chi_MHz', 'level_shifts_MHz'}
+                'filter_kappa_per_ns', 'drive_amplitude_sqrt_photons_per_ns', 'efficiency', 'chi_MHz', 'level_shifts_MHz',
+                'field_pole'}
 
 
 def qnd_defaults(qubits):
@@ -368,6 +369,61 @@ class QNDInstrument:
     channel_qubit_modes: tuple  # mode index read by each channel
     metadata: dict
     instrument_id: str
+
+
+def _field_pole(value):
+    if (not isinstance(value, dict) or set(value) !=
+            {'mode_id', 'external_kappa_per_ns', 'output_port_coupling', 'incident_tones'}):
+        raise ValueError('Expected extracted readout mode, linewidth, output coupling and incident tones')
+    if type(value['mode_id']) is not int or value['mode_id'] < 1:
+        raise ValueError('Extracted readout mode ID must be a positive integer')
+    tones = value['incident_tones']
+    if (not isinstance(tones, list) or not 1 <= len(tones) <= 9
+            or any(not isinstance(t, dict) or set(t) != {'frequency_GHz', 'input_port_coupling',
+                                                         'linear_output_scattering'} for t in tones)):
+        raise ValueError('Each incident tone requires frequency, port coupling and complex output scattering')
+    kappa = _num(value['external_kappa_per_ns'], 'extracted kappa', 1e-12, 10.)
+    signed_receiver = _num(value['output_port_coupling'], 'signed receiver coupling', -np.sqrt(kappa), np.sqrt(kappa))
+    return dict(mode_id=value['mode_id'], external_kappa_per_ns=kappa,
+                output_fraction=min(1., signed_receiver**2/kappa), receiver_sign=float(np.sign(signed_receiver)),
+                tones=[dict(frequency_GHz=_num(t['frequency_GHz'], 'tone frequency', 1., 20.),
+                            port_coupling=_num(t['input_port_coupling'], 'signed port coupling', -4., 4.),
+                            scattering=_cnum(t['linear_output_scattering'], 'linear scattering', 1.01)) for t in tones])
+
+
+def _pole_response(p, tones, shift_MHz, ts, ws, Td, T):
+    pole = p['field_pole']
+    kappa = pole['external_kappa_per_ns']
+    dt = np.minimum(ts, Td)
+    tail = np.maximum(ts-Td, 0.)
+    alpha = np.zeros(len(ts), complex)
+    final = 0.j
+    force = np.zeros(len(ts), complex)
+    frequency = p['fr']+shift_MHz*1e-3
+    for tone, beta in zip(pole['tones'], tones, strict=True):
+        detuning = 2*np.pi*(tone['frequency_GHz']-p['fd'])
+        rate = -.5*kappa-2j*np.pi*(frequency-tone['frequency_GHz'])
+        source = -tone['port_coupling']*beta
+        rotation = np.exp(-1j*detuning*ts)
+        alpha += source*np.expm1(rate*dt)/rate*np.exp(rate*tail)*rotation
+        final += source*np.expm1(rate*Td)/rate*np.exp(rate*(T-Td)-1j*detuning*T)
+        force += np.where(ts < Td, source*rotation, 0.)
+    phase = -float(np.sum(ws*np.imag(force.conj()*alpha)))
+    peak = float(max(np.max(abs(alpha)**2), abs(final)**2))
+    return np.sqrt(kappa)*alpha, final, peak, phase
+
+
+def readout_quadrature_chunks(duration, drive_duration, order, field_poles):
+    bandwidth = 0.
+    if field_poles:
+        bandwidth = max(abs(tone['frequency_GHz']-frequency) for frequency, pole in field_poles
+                        for tone in pole['incident_tones'])
+        bandwidth = max(bandwidth, max(pole['external_kappa_per_ns'] for _, pole in field_poles))
+    chunks = [max(1, math.ceil(length*bandwidth*12/order)) if length else 0
+              for length in (drive_duration, duration-drive_duration)]
+    if sum(chunks)*order > 32768:
+        raise ValueError('Extracted readout bandwidth and window exceed the response quadrature budget')
+    return chunks
 
 
 def qnd_instrument(model, config):
@@ -394,6 +450,10 @@ def qnd_instrument(model, config):
                  kappa=_num(ch.get('filter_kappa_per_ns', .03), 'filter kappa', 0., 1.),
                  beta=_cnum(ch.get('drive_amplitude_sqrt_photons_per_ns', .01), 'drive amplitude', .2),
                  eta=_num(ch.get('efficiency', .5), 'efficiency', 0., 1.))
+        if 'field_pole' in ch:
+            if 'level_shifts_MHz' not in ch or {'coupling_MHz', 'filter_kappa_per_ns', 'filter_frequency_GHz'} & set(ch):
+                raise ValueError('An extracted single pole requires explicit level shifts and supplies its own linewidth')
+            p['field_pole'] = _field_pole(ch['field_pole'])
         if 'level_shifts_MHz' in ch:
             if 'chi_MHz' in ch: raise ValueError('Choose explicit level shifts or the declared linear chi extension')
             sh = {}
@@ -402,7 +462,7 @@ def qnd_instrument(model, config):
                 if a.shape != (model.basis.dims[m],) or not np.isfinite(a).all() or np.max(np.abs(a)) > 1000:
                     raise ValueError('level_shifts_MHz needs one bounded shift per retained level of '+qq)
                 sh[m] = a
-            p['shift_scope'] = 'explicit assumed per-level shifts'
+            p['shift_scope'] = 'quartic EPR cross-Kerr per level' if 'field_pole' in p else 'explicit assumed per-level shifts'
         else:
             chi = ch.get('chi_MHz', {q: 1.}); sh = {}
             for qq, v in chi.items():
@@ -411,25 +471,63 @@ def qnd_instrument(model, config):
             p['shift_scope'] = 'assumed linear higher-level extension chi*(2j-1) (twin default)'
         p['shifts'] = {m: a for m, a in sh.items() if np.any(a != 0)}
         parsed.append(p)
-    active = [p for p in parsed if p['beta'] != 0]
+    field_bound = any('field_pole' in p for p in parsed)
+    tone_amplitudes = [p['beta'] for p in parsed]
+    if field_bound and any('field_pole' not in p or len(p['field_pole']['tones']) != len(parsed) for p in parsed):
+        raise ValueError('Extracted poles need the same declared incident tones in channel order')
+    active = parsed if field_bound and any(tone_amplitudes) else [p for p in parsed if p['beta'] != 0]
     modes = tuple(sorted({m for p in active for m in p['shifts']} | {p['mode'] for p in parsed}))
     lab, levels = level_labels(model, modes)
     present = np.unique(lab)
     nodes, weights = np.polynomial.legendre.leggauss(order)
     ts, ws = [], []
-    for lo, hi in [(0., Td), (Td, T)]:
-        if hi > lo: ts.extend(lo+(nodes+1)*(hi-lo)/2); ws.extend(weights*(hi-lo)/2)
+    field_poles = [(p['fd'], ch['field_pole']) for ch, p in zip(chans, parsed, strict=True)] if field_bound else []
+    chunks = readout_quadrature_chunks(T, Td, order, field_poles)
+    for (lo, hi), count in zip(((0., Td), (Td, T)), chunks, strict=True):
+        edges = np.linspace(lo, hi, count+1)
+        for left, right in zip(edges[:-1], edges[1:], strict=True):
+            ts.extend(left+(nodes+1)*(right-left)/2)
+            ws.extend(weights*(right-left)/2)
     ts, ws = np.asarray(ts), np.asarray(ws)
     if abs(ws.sum()-T) > 1e-10*max(1., T): raise ValueError('Response quadrature does not span the window')
     mode_fn = np.sqrt(ws/ws.sum())
     L = len(levels); M = len(parsed)
     observed = np.zeros((L, M), complex); phases = np.zeros(L); hidden_parts = []
-    peak = 0.; residual_max = 0.
+    peak = 0.; residual_max = 0.; end_peak = 0.
+    linear_background = []
     for ci, p in enumerate(parsed):
         shift = np.zeros(L)
-        for m, a in p['shifts'].items(): shift += a[levels[:, modes.index(m)]]
-        output = np.zeros((L, len(ts)), complex); final = np.zeros((L, 2), complex)
+        for m, a in p['shifts'].items():
+            if m in modes:
+                shift += a[levels[:, modes.index(m)]]
+        output = np.zeros((L, len(ts)), complex); final = np.zeros((L, 1 if field_bound else 2), complex)
+        collection = p['eta']
         cache = {}
+        if field_bound:
+            pole = p['field_pole']
+            collection *= pole['output_fraction']
+            observed_offset = 0.j
+            for tone, amplitude in zip(pole['tones'], tone_amplitudes, strict=True):
+                detuning = 2*np.pi*(tone['frequency_GHz']-p['fd'])
+                integral = Td if abs(detuning) < 1e-14 else np.expm1(-1j*detuning*Td)/(-1j*detuning)
+                observed_offset += amplitude*tone['scattering']*integral
+            observed_offset *= np.sqrt(p['eta']/T)
+            linear_background.append([observed_offset.real, observed_offset.imag])
+            for level in present:
+                key = float(shift[level])
+                if key not in cache:
+                    cache[key] = _pole_response(p, tone_amplitudes, key, ts, ws, Td, T)
+                out, fin, pk, ph = cache[key]
+                output[level] = out
+                final[level, 0] = fin
+                peak = max(peak, pk)
+                end_peak = max(end_peak, float(abs(fin)**2))
+                phases[level] += ph
+            emission = output*np.sqrt(ws)[None, :]; projection = emission@mode_fn
+            observed[:, ci] = pole['receiver_sign']*np.sqrt(collection)*projection
+            hidden_parts.extend([emission-projection[:, None]*mode_fn[None, :],
+                                 np.sqrt(1-collection)*projection[:, None], final])
+            continue
         for s in present:
             key = float(shift[s])
             if key not in cache:
@@ -454,6 +552,15 @@ def qnd_instrument(model, config):
         observed[:, ci] = np.sqrt(p['eta'])*projection
         hidden_parts.extend([emission-projection[:, None]*mode_fn[None, :], np.sqrt(1-p['eta'])*projection[:, None], final])
     if peak > photon_limit: raise ValueError(f'Sampled photon occupation {peak:g} exceeds the scenario limit {photon_limit:g}')
+    if field_bound:
+        residual_limit = _num(c.get('max_residual_photons', 1e-4), 'residual photon limit', 0., 1.)
+        if end_peak > residual_limit:
+            raise ValueError(f'Field readout leaves {end_peak:g} photons in a pole; increase the window ring-down')
+        vacuum = observed[0].copy()
+        phases += np.imag(observed@vacuum.conj())
+        observed -= vacuum
+    elif 'max_residual_photons' in c:
+        raise ValueError('The residual photon limit applies to field-bound readout')
     hidden = np.concatenate(hidden_parts, axis=1)
     hk = _coherent_overlap(hidden)*np.exp(1j*(phases[:, None]-phases[None, :]))
     uk = hk*_coherent_overlap(observed)
@@ -471,6 +578,20 @@ def qnd_instrument(model, config):
                               'No qubit relaxation, Purcell decay, measurement-induced transitions or shared bath (twin)',
                               'Kernel applied in the bare product basis after the idle/concurrent evolution of the window (chain program convention)'],
               physical_port_qualified=False, dispersive_validity_qualified=False)
+    if field_bound:
+        md.update(source='Field-derived reduced coherent readout poles',
+                  receiver_linear_background_IQ=linear_background,
+                  max_end_pole_photons=end_peak, residual_photon_limit=residual_limit,
+                  approximations=['Fixed bare data levels over the readout window',
+                                  'Distinct pole bands with independent vacuum channels and signed external port loading',
+                                  'Shared port tones drive all poles; scattering contributes the empty-state linear receiver baseline',
+                                  'Residual pointers are traced at the endpoint; each window begins in vacuum'])
+        for result, p in zip(md['channels'], parsed, strict=True):
+            pole = p['field_pole']
+            for key in ('filter_frequency_GHz', 'coupling_MHz', 'filter_kappa_per_ns'):
+                result.pop(key)
+            result.update(mode_id=pole['mode_id'], external_kappa_per_ns=pole['external_kappa_per_ns'],
+                          output_fraction=pole['output_fraction'], output_coupling_sign=pole['receiver_sign'])
     arrays = dict(observed=observed, hidden=hidden, phases=phases)
     return QNDInstrument(modes, levels, observed, hidden, phases, hk, uk, tuple(p['mode'] for p in parsed), md, _digest(md, arrays)), lab
 
@@ -540,6 +661,8 @@ def record_factor(inst, z):
 def apply_qnd(branch, inst, lab, outcome='unconditional', *, classifier_spec=None, record=None, seed=0, tol=1e-15):
     """Returns [(label, branch)] and evidence. 'record' returns one normalized branch with the record's log-likelihood."""
     ev = dict(instrument_id=inst.instrument_id, outcome_mode=outcome)
+    if 'receiver_linear_background_IQ' in inst.metadata:
+        ev['field_readout'] = inst.metadata
     if outcome == 'unconditional':
         G, drop = kernel_factor(inst.unconditional_kernel, tol); ev['kernel_dropped_weight'] = drop
         return [('unrecorded', _apply_diag_kraus(branch, G, lab))], ev
@@ -567,6 +690,11 @@ def apply_qnd(branch, inst, lab, outcome='unconditional', *, classifier_spec=Non
         b.V = b.V*np.sqrt(p0/tr)
         prior = branch.diagonal()/p0; d = np.sum(np.abs(z[None, :]-inst.observed)**2, axis=1)
         nz = prior > 0; M = len(z)
+        if 'receiver_linear_background_IQ' in inst.metadata:
+            baseline = np.asarray(inst.metadata['receiver_linear_background_IQ'])
+            # Report calibrated plane baseline separately from the displaced instrument record.
+            linear = z + baseline[:, 0]+1j*baseline[:, 1]
+            ev['record_with_linear_background'] = dict(real=linear.real.tolist(), imag=linear.imag.tolist())
         ev.update(record=dict(real=z.real.tolist(), imag=z.imag.tolist()), seed=None if record is not None else seed,
                   log_likelihood=float(logsumexp(np.log(prior[nz])-d[lab[nz]])-M*np.log(np.pi)), kernel_dropped_weight=drop,
                   normalization='trajectory branch renormalized to the parent branch probability')

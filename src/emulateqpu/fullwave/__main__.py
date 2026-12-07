@@ -67,6 +67,18 @@ def main(argv=None):
     response.add_argument("frequency_GHz", type=float)
     response.add_argument("--duration-ns", type=float, default=20.0)
     response.add_argument("--incident-photons-per-ns", type=float, default=1e-5)
+    extraction = commands.add_parser("from-extraction", help="Build a runnable experiment from a qualified reduction")
+    extraction.add_argument("artifact", type=Path)
+    extraction.add_argument("output", type=Path)
+    extraction.add_argument("--mesh-report", type=Path, help="Passing mesh report for this terminal table")
+    extraction.add_argument("--flux-transfer", type=Path, help="Passing signed flux-transfer.json for this design")
+    extraction.add_argument("--line-responses", type=Path, help="JSON current filter recipes keyed by physical line")
+    extraction.add_argument("--targets", type=Path, help="JSON idle transition targets in GHz keyed by mode")
+    extraction.add_argument("--schedule", type=Path, help="Optional schedule JSON")
+    extraction.add_argument("--readout-modes", type=Path, help="JSON map of readout qubits to field-identified mode IDs")
+    extraction.add_argument("--readout-amplitude", type=float, default=.001)
+    extraction.add_argument("--radiative-trajectories", type=int, help="Use EPR port losses as local T1 rates")
+    extraction.add_argument("--allow-synthetic", action="store_true")
     compare = commands.add_parser("compare-isolation", help="Compare RF isolation across numerically qualified layouts")
     compare.add_argument("artifacts", type=Path, nargs="+")
     compare.add_argument("--band-ghz", type=float, nargs=2, metavar=("MIN", "MAX"),
@@ -128,6 +140,15 @@ def main(argv=None):
             result = write_native_overlap(args.coarse, args.fine, args.sampler, args.output)
         elif args.command == "qualify":
             result = qualify_reduction(args.coarse, args.fine, args.overlap, args.output)
+        elif args.command == "from-extraction":
+            from .extraction import write_experiment
+
+            optional = {key: read_json(path) for key in ("line_responses", "targets", "schedule", "readout_modes")
+                        if (path := getattr(args, key)) is not None}
+            result = write_experiment(args.artifact, args.output, mesh_report=args.mesh_report,
+                                      flux_transfer=args.flux_transfer, readout_amplitude=args.readout_amplitude,
+                                      radiative_trajectories=args.radiative_trajectories,
+                                      allow_synthetic=args.allow_synthetic, **optional)
         elif args.command == "compare-isolation":
             from .isolation import compare_isolation
 

@@ -16,7 +16,7 @@ from .assembly import FLUX_TABLES, magnetostatic_config
 from .design import (ASSEMBLY_DESIGN_SCHEMA, ASSEMBLY_PORT_ORDER, DATA_QUBITS, DESIGN_ID, DESIGN_SCHEMA,
                      LEGACY_DESIGN_ID, LEGACY_DESIGN_SCHEMA, LEGACY_PORT_ORDER, MODE_ORDER,
                      PALACE_COMMIT, PALACE_TAG, PORT_ORDER,
-                     SHARED_DESIGN_ID, SHARED_PORT_ORDER)
+                     SHARED_DESIGN_ID, SHARED_PORT_ORDER, electrostatic_terminals)
 
 QUALIFICATION_SCHEMA = "emulateqpu.fullwave.qualification.v1"
 MODEL_SCHEMA = "emulateqpu.fullwave.model.v1"
@@ -162,6 +162,15 @@ def _case(directory, revision):
         path = directory / file
         if path.is_symlink() or file_hash(path) != expected_hash:
             raise ValueError(f"Palace input integrity mismatch for {file}")
+    if "electrostatic_control_terminals" in design:
+        terminals = electrostatic_terminals(design)
+        groups = manifest["physical_surface_ids"]
+        actual = read_json(directory / "electrostatic.json")["Boundaries"]
+        expected_terminals = [{"Index": i, "Attributes": [groups[k] for k in row["conductors"]]}
+                              for i, row in enumerate(terminals, 1)]
+        biased = {tag for row in expected_terminals for tag in row["Attributes"]}
+        if actual["Terminal"] != expected_terminals or biased.intersection(actual["Ground"]["Attributes"]):
+            raise ValueError("Frozen electrostatic terminals differ from the conductor inventory")
     if assembly and any(digest(read_json(directory / file)) != design.get(key)
                         for file, key in ASSEMBLY_LAYOUTS.items()):
         raise ValueError("Package assembly source layout hashes differ")
@@ -553,22 +562,32 @@ def write_native_overlap(coarse_dir, fine_dir, sampler, output):
     return report
 
 
+def terminal_capacitance(path, terminal_count):
+    table = _table(path)
+    columns = [f"C[i][{i}] (F)" for i in range(1, terminal_count + 1)]
+    if set(table) != {"i", *columns} or not np.array_equal(_indices(table, "i"), np.arange(1, terminal_count + 1)):
+        raise ValueError("Capacitance terminal inventory differs from the design")
+    matrix = np.column_stack([_column(table, name) for name in columns])
+    diagonal = np.diag(matrix)
+    if (np.max(matrix - np.diag(diagonal)) > 1e-25 or np.any(diagonal <= 0)
+            or np.max(np.abs(matrix - matrix.T)) > 1e-6 * np.max(np.abs(matrix))
+            or np.linalg.eigvalsh((matrix + matrix.T) / 2)[0] <= 0):
+        raise ValueError("Terminal capacitance matrix needs negative mutuals, reciprocity and positive definiteness")
+    return matrix
+
+
 def bind_electrostatic(directory, design, *, synthetic=False):
     """Load the grounded terminated electrostatic comparison at the same idle junction biases."""
     from emulateqpu._physics.chain_family import reduce_islands
 
     files = _field_provenance(directory, ("terminal-C.csv",), solved_mesh=False, synthetic=False)
     count = len(design["island_order"])
-    table = _table(directory / "terminal-C.csv")
-    if not np.array_equal(_indices(table, "i"), np.arange(1, count + 1)):
-        raise ValueError("Capacitance terminal inventory differs from the design")
-    capacitance = np.column_stack([_column(table, f"C[i][{i}] (F)") for i in range(1, count + 1)])
-    if np.max(capacitance - np.diag(np.diag(capacitance))) > 1e-25:
-        raise ValueError("Electrostatic mutual capacitances have the wrong sign")
+    terminals = electrostatic_terminals(design)
+    capacitance = terminal_capacitance(directory / "terminal-C.csv", len(terminals))
     branches = design["junctions"]
     groups = _junction_groups(design)
     cj = [sum(branches[index]["capacitance_F"] for index in group) * 1e15 for group in groups]
-    ec, _ = reduce_islands(capacitance, np.empty((count, 0)), len(MODE_ORDER), cj)
+    ec, coefficients = reduce_islands(capacitance[:count, :count], capacitance[:count, count:], len(MODE_ORDER), cj)
     cell = linear_chain_cell(4, name=design["design_id"] + "-electrostatic")
     cell.update(parameter_origin="assumed_circuit" if synthetic else "extracted_full_cell", EC_matrix_GHz=ec.tolist(),
                 EJ_idle_GHz=[sum(branches[index]["EJ_GHz"] for index in group) for group in groups],
@@ -576,6 +595,11 @@ def bind_electrostatic(directory, design, *, synthetic=False):
                 provenance={"design_sha256": digest(design), "geometry_extracted": not synthetic,
                             "synthetic": synthetic, "producer": "Synthetic fixture" if synthetic
                             else "Palace electrostatic terminated-island comparison"})
+    if coefficients.size:
+        columns = {row["label"]: values.tolist() for row, values in zip(terminals[count:], coefficients.T, strict=True)}
+        cell["drive_lines"] = {label: columns[label] for label in (f"drive_{q}" for q in DATA_QUBITS)}
+        cell["provenance"]["terminal_to_charge"] = columns
+        cell["provenance"]["voltage_transfer_scope"] = "Electrostatic signed coefficients at equipotential terminals"
     if design["schema"] == ASSEMBLY_DESIGN_SCHEMA:
         cell["provenance"]["junction_capacitance_by_mode_fF"] = dict(zip(MODE_ORDER, cj, strict=True))
     return {"cell": cell, "source_sha256": files}

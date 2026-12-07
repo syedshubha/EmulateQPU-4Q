@@ -33,9 +33,10 @@ from copy import deepcopy
 import time
 
 import numpy as np
+from scipy.constants import elementary_charge, h
 from scipy.integrate import solve_ivp
 
-from .model import squid_EJ_GHz, _real, digest
+from .model import _real, digest
 from .propagate import delivered_flux, _real_spmm, _eye
 
 SCHEDULE_SCHEMA = 'emulateqpu.chain.schedule.v2'
@@ -43,6 +44,7 @@ ENVELOPES = ('square', 'cosine', 'flattop', 'gaussian', 'drag', 'sampled')
 FLUX_SHAPES = ('raised_cosine', 'sampled')
 MAX_SAMPLES = 20000
 CARRIER_STEPS_PER_CYCLE = 16
+VOLTAGE_TO_GHZ_PER_UV = 2 * elementary_charge / h * 1e-15
 
 
 def _samples(x, name, lo=-1., hi=1.):
@@ -59,7 +61,8 @@ def validate_schedule_v2(model, schedule):
     if set(s)-allowed: raise ValueError('Unknown schedule fields: '+str(sorted(set(s)-allowed)))
     s['schema'] = SCHEDULE_SCHEMA
     labels = model.cell['mode_labels']
-    s['duration_ns'] = _real(s['duration_ns'], 'duration', 0., 20000.)
+    limit = 20000. if s.get('flux') or s.get('drives') else 100000.
+    s['duration_ns'] = _real(s['duration_ns'], 'duration', 0., limit)
     T = s['duration_ns']
     flux = s.setdefault('flux', [])
     if not isinstance(flux, list) or len(flux) > 64: raise ValueError('flux must be a list of at most 64 coupler pulses')
@@ -67,29 +70,41 @@ def validate_schedule_v2(model, schedule):
         if not isinstance(f, dict): raise ValueError('Invalid flux pulse')
         f.setdefault('shape', 'raised_cosine')
         if f['shape'] not in FLUX_SHAPES: raise ValueError('Flux shape must be raised_cosine or sampled')
-        keys = {'coupler', 'shape', 'start_ns'} | ({'amplitude_Phi0', 'duration_ns'} if f['shape'] == 'raised_cosine' else {'dt_ns', 'samples_Phi0'})
+        physical = 'line' in f
+        target, unit = ('line', 'mA') if physical else ('coupler', 'Phi0')
+        amplitude, values = f'amplitude_{unit}', f'samples_{unit}'
+        keys = {target, 'shape', 'start_ns'} | ({amplitude, 'duration_ns'} if f['shape'] == 'raised_cosine' else {'dt_ns', values})
         if set(f)-keys: raise ValueError('Unknown flux-pulse fields: '+str(sorted(set(f)-keys)))
-        if f.get('coupler') not in labels or labels.index(f['coupler']) not in model.coupler_modes: raise ValueError('Flux pulse needs a coupler label')
-        line = model.cell['lines'][f['coupler']]
+        if physical:
+            lines = model.cell.get('flux_lines', {})
+            if f.get('line') not in lines: raise ValueError('Flux pulse needs a bound physical current line')
+            line = lines[f['line']]
+            limit = 100.
+        else:
+            if f.get('coupler') not in labels or labels.index(f['coupler']) not in model.coupler_modes:
+                raise ValueError('Flux pulse needs a coupler label')
+            line = model.cell['lines'][f['coupler']]
+            limit = .47
         f['start_ns'] = _real(f.get('start_ns', 0.), 'flux start', 0., T)
         if f['shape'] == 'raised_cosine':
-            f['amplitude_Phi0'] = _real(f['amplitude_Phi0'], 'flux amplitude', -.47, .47)
+            f[amplitude] = _real(f[amplitude], 'flux command amplitude', -limit, limit)
             f['duration_ns'] = _real(f.get('duration_ns', T-f['start_ns']), 'flux duration', .01, 20000.)
             if f['duration_ns'] <= line['tau_ns']*line['settling_time_constants']: raise ValueError('Flux pulse shorter than its settling time')
             window = f['duration_ns']
         else:
             f['dt_ns'] = _real(f['dt_ns'], 'flux sample spacing', .01, 100.)
-            f['samples_Phi0'] = _samples(f['samples_Phi0'], 'flux samples', -.47, .47)
-            if abs(f['samples_Phi0'][0]) > 1e-12 or abs(f['samples_Phi0'][-1]) > 1e-12:
+            f[values] = _samples(f[values], 'flux command samples', -limit, limit)
+            if abs(f[values][0]) > 1e-12 or abs(f[values][-1]) > 1e-12:
                 raise ValueError('Sampled flux commands must start and end at zero excursion')
-            window = (len(f['samples_Phi0'])-1)*f['dt_ns']+line['tau_ns']*line['settling_time_constants']
+            window = (len(f[values])-1)*f['dt_ns']+line['tau_ns']*line['settling_time_constants']
         if f['start_ns']+window > T+1e-9: raise ValueError('Flux pulse with its settling time must fit inside the schedule')
-    # The delivered flux of every coupler must stay on the supported SQUID branch.
-    grid = np.linspace(0., T, 20001) if T > 0 else np.zeros(1)
-    prep = _prepare_flux(model, s)
-    for i in model.coupler_modes:
-        phi = _delivered_array(model, prep, i, grid)
-        if phi.min() < 0. or phi.max() > .47: raise ValueError('Delivered flux leaves the supported SQUID branch on '+labels[i])
+    if flux:
+        prep = _prepare_flux(model, s)
+        grid = _flux_validation_grid(s, prep)
+        for i in {row[0] for row in prep}:
+            phi = _delivered_array(model, prep, i, grid)
+            if np.max(np.abs(phi)) >= .47:
+                raise ValueError('Delivered flux leaves |Phi/Phi0| < .47 on '+labels[i])
     drives = s.setdefault('drives', [])
     if not isinstance(drives, list) or len(drives) > 256: raise ValueError('At most 256 microwave pulses')
     for d in drives:
@@ -98,13 +113,27 @@ def validate_schedule_v2(model, schedule):
         if d['envelope'] not in ENVELOPES: raise ValueError('Envelope must be one of '+', '.join(ENVELOPES))
         extra = {'flattop': {'ramp_ns'}, 'gaussian': {'sigma_ns'}, 'drag': {'sigma_ns', 'drag_coefficient_ns'},
                  'sampled': {'samples_I', 'samples_Q'}}.get(d['envelope'], set())
-        keys = {'mode', 'start_ns', 'duration_ns', 'amplitude_GHz', 'frequency_GHz', 'phase_rad', 'envelope'} | extra
+        physical = 'line' in d
+        target, amplitude = ('line', 'amplitude_uV') if physical else ('mode', 'amplitude_GHz')
+        keys = {target, amplitude, 'start_ns', 'duration_ns', 'frequency_GHz', 'phase_rad', 'envelope'} | extra
+        if physical: keys.add('phase_reference')
         if set(d)-keys: raise ValueError('Unknown microwave fields: '+str(sorted(set(d)-keys)))
-        if d.get('mode') not in labels: raise ValueError('Drive mode must be a mode label')
+        if physical:
+            lines = model.cell.get('drive_lines', {})
+            if d['line'] not in lines: raise ValueError('Drive needs a bound physical voltage line')
+            reference = d.get('phase_reference')
+            if reference is not None and (reference not in labels or labels.index(reference) not in model.data_modes):
+                raise ValueError('Drive phase reference must name a data mode')
+        elif d.get('mode') not in labels:
+            raise ValueError('Drive mode must be a mode label')
         d['start_ns'] = _real(d.get('start_ns', 0.), 'drive start', 0., T)
         d['duration_ns'] = _real(d.get('duration_ns', T-d['start_ns']), 'drive duration', .01, 20000.)
         if d['start_ns']+d['duration_ns'] > T+1e-9: raise ValueError('Microwave exceeds schedule')
-        d['amplitude_GHz'] = _real(d['amplitude_GHz'], 'charge coefficient', -.5, .5)
+        limit = .5
+        if physical:
+            max_coefficient = max(abs(v) for v in lines[d['line']])
+            limit = min(1e6, .5 / (VOLTAGE_TO_GHZ_PER_UV * max_coefficient)) if max_coefficient else 1e6
+        d[amplitude] = _real(d[amplitude], 'drive amplitude', -limit, limit)
         d['frequency_GHz'] = _real(d['frequency_GHz'], 'carrier', 0., 20.)
         d['phase_rad'] = _real(d.get('phase_rad', 0.), 'carrier phase')
         if d['envelope'] == 'flattop':
@@ -148,14 +177,47 @@ def _sampled_eval(u, x, dt, tau, gain, t):
 
 
 def _prepare_flux(model, s):
-    """Per pulse: (coupler mode index, pulse, line, sampled-node states or None)."""
+    """Convert each physical current to signed flux commands in every coupled mode."""
     labels = model.cell['mode_labels']; prep = []
     for f in s['flux']:
-        line = model.cell['lines'][f['coupler']]
-        nodes = _line_nodes(f['samples_Phi0'], f['dt_ns'], line['tau_ns'], line['gain']) if f['shape'] == 'sampled' else None
-        prep.append((labels.index(f['coupler']), f, line, nodes))
+        if 'line' in f:
+            line = model.cell['flux_lines'][f['line']]
+            targets = line['transfer_Phi0_per_mA']
+            line = {**line, 'gain': 1.}
+        else:
+            line = model.cell['lines'][f['coupler']]
+            targets = {f['coupler']: 1.}
+        for coupler, scale in targets.items():
+            if scale == 0:
+                continue
+            pulse = f
+            if 'line' in f:
+                pulse = dict(f)
+                if f['shape'] == 'sampled':
+                    pulse['samples_Phi0'] = [scale*v for v in f['samples_mA']]
+                else:
+                    pulse['amplitude_Phi0'] = scale*f['amplitude_mA']
+            nodes = (_line_nodes(pulse['samples_Phi0'], pulse['dt_ns'], line['tau_ns'], line['gain'])
+                     if pulse['shape'] == 'sampled' else None)
+            prep.append((labels.index(coupler), pulse, line, nodes))
     return prep
 
+
+def _flux_validation_grid(schedule, prep):
+    duration = schedule['duration_ns']
+    segments = [np.linspace(0., duration, 20001), integration_boundaries(schedule)]
+    for _, pulse, line, _ in prep:
+        start = pulse['start_ns']
+        if pulse['shape'] == 'sampled':
+            end = (len(pulse['samples_Phi0'])-1)*pulse['dt_ns']
+            segments.append(start+pulse['dt_ns']*np.arange(0, len(pulse['samples_Phi0'])-.5, .25))
+        else:
+            end = pulse['duration_ns']
+            segments.append(start+np.linspace(0., end, 257))
+        if line['tau_ns']:
+            segments.append(start+end+line['tau_ns']*np.linspace(0., 10., 81))
+    grid = np.unique(np.concatenate(segments))
+    return grid[(grid >= 0.) & (grid <= duration)]
 
 def _delivered_array(model, prep, i, t):
     t = np.atleast_1d(np.asarray(t, float)); phi = np.full_like(t, model.cell['idle_flux_Phi0'][i])
@@ -195,13 +257,26 @@ def envelope_IQ(d, t):
 def controls_at_time_v2(model, s, t, t0=0., prep=None):
     prep = _prepare_flux(model, s) if prep is None else prep
     phi = {i: float(_delivered_array(model, prep, i, t)[0]) for i in model.coupler_modes}
+    return phi, _microwave_at_time(model, s, t, t0)
+
+
+def _microwave_at_time(model, s, t, t0):
     labels = model.cell['mode_labels']; mw = {}
     for d in s['drives']:
         I, Q = envelope_IQ(d, t)
-        if I or Q:
-            i = labels.index(d['mode']); arg = 2*np.pi*d['frequency_GHz']*(t+t0)+d['phase_rad']
-            mw[i] = mw.get(i, 0.)+d['amplitude_GHz']*(I*np.cos(arg)+Q*np.sin(arg))
-    return phi, mw
+        if not (I or Q):
+            continue
+        arg = 2*np.pi*d['frequency_GHz']*(t+t0)+d['phase_rad']
+        envelope = I*np.cos(arg)+Q*np.sin(arg)
+        if 'line' in d:
+            voltage = d['amplitude_uV']*envelope*VOLTAGE_TO_GHZ_PER_UV
+            for i, coefficient in enumerate(model.cell['drive_lines'][d['line']]):
+                if coefficient:
+                    mw[i] = mw.get(i, 0.)+coefficient*voltage
+        else:
+            i = labels.index(d['mode'])
+            mw[i] = mw.get(i, 0.)+d['amplitude_GHz']*envelope
+    return mw
 
 
 def _sampled_knot_indices(*channels):
@@ -213,7 +288,8 @@ def _sampled_knot_indices(*channels):
 def integration_boundaries(schedule):
     """Return pulse edges and the corners of sampled controls in schedule time.
 
-    The same boundaries are used by the integrator and its work estimate.
+    These declared boundaries are used by the integrator and its work estimate.
+    The integrator also restarts at the resolved first-order line edges.
     A step crossing several corners could miss the entire nonzero part of
     a narrow waveform. Flat padding and equal adjacent slopes need no restart.
     """
@@ -235,8 +311,10 @@ def integration_boundaries(schedule):
     for pulse in schedule.get('flux', []):
         start = float(pulse.get('start_ns', 0.))
         boundaries.append([start])
-        if pulse.get('shape') == 'sampled':
-            values = pulse['samples_Phi0']
+        if pulse.get('shape') != 'sampled':
+            boundaries.append([start+float(pulse.get('duration_ns', duration-start))])
+        else:
+            values = pulse['samples_mA'] if 'line' in pulse else pulse['samples_Phi0']
             spacing = float(pulse['dt_ns'])
             knots = _sampled_knot_indices(values)
             boundaries.append(start+spacing*np.r_[knots, len(values)-1])
@@ -244,14 +322,138 @@ def integration_boundaries(schedule):
     return np.unique(edges[(edges >= 0.) & (edges <= duration)])
 
 
-def propagate_states(model, schedule, V, *, rtol=1e-10, atol=1e-12, samples=2, keep_states=False, carrier_time_offset_ns=0.):
+def _scalar_flux_response(pulse, line, nodes):
+    """Compile an exact first-order response for evaluation at scalar solver times."""
+    from math import cos, exp, pi, sin
+
+    start = pulse['start_ns']
+    tau = line['tau_ns']
+    gain = line['gain']
+    if nodes is not None:
+        values = pulse['samples_Phi0']
+        dt = pulse['dt_ns']
+        count = len(values)-1
+        ends = count*dt
+        slopes = np.diff(values)*(gain/dt)
+        offsets = gain*np.asarray(values[:-1])-slopes*tau
+        transients = nodes[:-1]-offsets
+
+        def sampled(t):
+            t -= start
+            if t <= 0.:
+                return 0.
+            if t >= ends:
+                return nodes[-1]*exp(-(t-ends)/tau) if tau else 0.
+            k = min(int(t/dt), count-1)
+            h = t-k*dt
+            value = offsets[k]+slopes[k]*h
+            return value+transients[k]*exp(-h/tau) if tau else value
+
+        return sampled
+
+    amplitude = pulse['amplitude_Phi0']
+    duration = pulse['duration_ns']-tau*line['settling_time_constants']
+    rise = duration*line['rise_fraction']
+    fall = duration-rise
+    frequency = pi/rise
+    if not tau:
+        def undistorted(t):
+            t -= start
+            if t <= 0. or t >= duration:
+                return 0.
+            if t < rise:
+                return .5*gain*amplitude*(1.-cos(frequency*t))
+            if t > fall:
+                return .5*gain*amplitude*(1.+cos(frequency*(t-fall)))
+            return gain*amplitude
+
+        return undistorted
+
+    a = frequency*tau
+    half = .5*gain*amplitude
+    harmonic = half/(1.+a*a)
+
+    def edge(t, initial, coefficient):
+        decay = exp(-t/tau)
+        return initial*decay+half*(1.-decay)+coefficient*(cos(frequency*t)+a*sin(frequency*t)-decay)
+
+    at_rise = edge(rise, 0., -harmonic)
+    at_fall = 2.*half+(at_rise-2.*half)*exp(-(fall-rise)/tau)
+    at_end = edge(rise, at_fall, harmonic)
+
+    def filtered(t):
+        t -= start
+        if t <= 0.:
+            return 0.
+        if t < rise:
+            return edge(t, 0., -harmonic)
+        if t < fall:
+            return 2.*half+(at_rise-2.*half)*exp(-(t-rise)/tau)
+        if t < duration:
+            return edge(t-fall, at_fall, harmonic)
+        return at_end*exp(-(t-duration)/tau)
+
+    return filtered
+
+
+def _compiled_flux(model, entries):
+    """Group scalar responses by affected coupler, with idle flux as a baseline."""
+    by_mode = {}
+    for mode, pulse, line, nodes in entries:
+        by_mode.setdefault(mode, []).append(_scalar_flux_response(pulse, line, nodes))
+    idle = model.cell['idle_flux_Phi0']
+    return {mode: (idle[mode], tuple(group)) for mode, group in by_mode.items()}
+
+
+def _flux_line_edges(prepared):
+    edges = []
+    for _, pulse, line, nodes in prepared:
+        if nodes is None:
+            command = pulse['duration_ns']-line['tau_ns']*line['settling_time_constants']
+            rise = command*line['rise_fraction']
+            start = pulse['start_ns']
+            edges.extend((start+rise, start+command-rise, start+command))
+    return edges
+
+
+def _idle_states(model, V, times, states):
+    """Exact retained-space idle evolution, sharing spectral blocks across program stages."""
+    from scipy.linalg import eigh
+
+    blocks = getattr(model, '_idle_spectral_blocks', None)
+    if blocks is None:
+        blocks = []
+        for parity in (0, 1):
+            rows = np.flatnonzero(model.basis.parity == parity)
+            if rows.size:
+                energies, vectors = eigh(model.H[rows][:, rows].toarray(), driver='evd')
+                blocks.append((rows, energies, vectors))
+        model._idle_spectral_blocks = blocks
+    states[0] = V
+    for rows, energies, vectors in blocks:
+        local = V[rows]
+        if not np.any(local):
+            states[1:, rows] = 0.
+            continue
+        weights = _real_spmm(vectors.T, local)
+        for i, t in enumerate(times[1:], start=1):
+            states[i, rows] = _real_spmm(vectors, np.exp(-2j*np.pi*t*energies)[:, None]*weights)
+
+
+def propagate_states(model, schedule, V, *, rtol=1e-10, atol=1e-12, samples=2, keep_states=False,
+                     carrier_time_offset_ns=0., bath=None, rng=None, trajectory_columns=None):
     """Evolve the columns of V (D x r, retained product basis) through a v2 schedule.
 
     Returns final (D x r), times, per-sample norms, and evidence. Flux-only schedules conserve the local-index parity
     exactly, so each column's even and odd parts are integrated as separate blocks (inherited algorithm). Any
     microwave breaks parity, which selects full-space DOP853 with a carrier-resolving maximum step. Both paths
-    restart at pulse edges and sampled-control knots.
+    restart at pulse edges and sampled-control knots. With an explicit bath, each contiguous block of
+    trajectory_columns is a joint trajectory of labelled inputs. Bath jumps use the supplied RNG.
     """
+    from math import cos, pi
+
+    from .model import DENSE_ENCODING_LIMIT
+
     s = validate_schedule_v2(model, schedule)
     V = np.ascontiguousarray(np.asarray(V, complex))
     if V.ndim != 2 or V.shape[0] != model.basis.dimension: raise ValueError('V must be D x r in the retained basis')
@@ -261,25 +463,49 @@ def propagate_states(model, schedule, V, *, rtol=1e-10, atol=1e-12, samples=2, k
         return dict(final=V.copy(), times_ns=np.array([0., T]), nfev=0, elapsed_s=0., engine='no evolution', schedule=s,
                     schedule_sha256=digest(s), norm_error=0., rtol=rtol, atol=atol)
     times = np.linspace(0, T, max(2, samples))
-    flux_couplers = sorted({model.cell['mode_labels'].index(f['coupler']) for f in s['flux']})
+    prepared_flux = _prepare_flux(model, s)
+    flux = _compiled_flux(model, prepared_flux)
+    flux_couplers = sorted(flux)
     C = {i: model.cos_ops[i]-model.local[i][2][0, 0]*_eye(model) for i in flux_couplers}
-    EJ = model.EJ; EJmax = {i: model.EJmax(i) for i in model.coupler_modes}
+    EJ = model.EJ; EJmax = {i: model.EJmax(i) for i in flux_couplers}
 
-    prep = _prepare_flux(model, s)
+    idle_flux = {i: model.cell['idle_flux_Phi0'][i] for i, _ in bath.flux_losses} if bath is not None else {}
 
-    def deltas(t):
-        phi, mw = controls_at_time_v2(model, s, t, t0, prep)
-        return {i: float(squid_EJ_GHz(EJmax[i], phi[i])-EJ[i]) for i in flux_couplers}, mw
+    def active_controls(t):
+        phi = {}
+        shifts = {}
+        for i, (idle, group) in flux.items():
+            value = idle+sum(response(t) for response in group)
+            if not -.47 < value < .47:
+                raise ValueError('Delivered flux leaves |Phi/Phi0| < .47 on '+model.cell['mode_labels'][i])
+            phi[i] = value
+            shifts[i] = EJmax[i]*cos(pi*value)-EJ[i]
+        return {**idle_flux, **phi} if idle_flux else phi, shifts, _microwave_at_time(model, s, t, t0)
 
     def rayleigh(Hb, X):
         nrm = np.sum(np.abs(X)**2, axis=0)
         num = np.real(np.sum(X.conj()*_real_spmm(Hb, X), axis=0))
         return np.where(nrm > 0, num/np.where(nrm > 0, nrm, 1.), 0.)
 
-    edges = integration_boundaries(s)
+    edges = np.union1d(integration_boundaries(s), _flux_line_edges(prepared_flux))
+    edges = edges[edges <= T]
     Y = np.zeros((len(times), *V.shape), complex)
     nfev = 0
-    if not s['drives']:
+    carrier = max((d['frequency_GHz'] for d in s['drives']), default=0.)
+    max_step = min(T, 1/(CARRIER_STEPS_PER_CYCLE*carrier)) if carrier > 0 else T
+    if bath is not None:
+        from .noise import evolve_trajectories
+
+        columns = r if trajectory_columns is None else trajectory_columns
+        if type(columns) is not int or columns < 1 or r % columns or rng is None:
+            raise ValueError('Quantum trajectories need a supplied RNG and complete labelled input blocks')
+        nfev, norm_err, jumps, active = evolve_trajectories(bath, V, Y, times, edges, active_controls, model.H, C,
+            model.charge_ops, columns=columns, rng=rng, rtol=rtol, atol=atol, max_step=max_step)
+        engine = 'full-space DOP853 quantum-jump trajectories'
+    elif not flux and not s['drives'] and model.basis.dimension <= DENSE_ENCODING_LIMIT:
+        _idle_states(model, V, times, Y)
+        engine = 'cached parity-block spectral idle evolution'
+    elif not s['drives']:
         blocks = []
         for p in (0, 1):
             rows = np.flatnonzero(model.basis.parity == p)
@@ -290,7 +516,7 @@ def propagate_states(model, schedule, V, *, rtol=1e-10, atol=1e-12, samples=2, k
             blocks.append([rows, cols, B, Cb, E, X])
         for rows, cols, B, Cb, E, X in blocks:
             def rhs(t, y, B=B, Cb=Cb, E=E, shape=X.shape):
-                dl, _ = deltas(t)
+                _, dl, _ = active_controls(t)
                 Xt = y.reshape(shape); Z = _real_spmm(B, Xt)
                 for i, dv in dl.items():
                     if dv: Z -= dv*_real_spmm(Cb[i], Xt)
@@ -310,7 +536,7 @@ def propagate_states(model, schedule, V, *, rtol=1e-10, atol=1e-12, samples=2, k
         H = model.H; N = model.charge_ops; E = rayleigh(H, V); shape = V.shape
 
         def rhs(t, y):
-            dl, mw = deltas(t)
+            _, dl, mw = active_controls(t)
             X = y.reshape(shape); Z = _real_spmm(H, X)
             for i, dv in dl.items():
                 if dv: Z -= dv*_real_spmm(C[i], X)
@@ -318,8 +544,6 @@ def propagate_states(model, schedule, V, *, rtol=1e-10, atol=1e-12, samples=2, k
                 if a: Z += a*_real_spmm(N[i], X)
             Z -= X*E
             return (-2j*np.pi*Z).ravel()
-        carrier = max(d['frequency_GHz'] for d in s['drives'])
-        max_step = min(T, 1/(CARRIER_STEPS_PER_CYCLE*carrier)) if carrier > 0 else T
         Y[0] = V; y = V.ravel().copy()
         for lo, hi in zip(edges[:-1], edges[1:]):
             idx = np.flatnonzero((times > lo) & (times <= hi)); req = times[idx]
@@ -329,9 +553,13 @@ def propagate_states(model, schedule, V, *, rtol=1e-10, atol=1e-12, samples=2, k
             Y[idx] = sol.y[:, :len(idx)].T.reshape(len(idx), *shape); y = sol.y[:, -1]; nfev += int(sol.nfev)
         Y *= np.exp(-2j*np.pi*times[:, None, None]*E[None, None, :])
         engine = 'full-space parity-breaking lab-frame DOP853 on arbitrary vectors; no RWA (v2 schedule)'
-    g0 = V.conj().T@V
-    norm_err = max(float(np.abs(x.conj().T@x-g0).max()) for x in Y)
+    if bath is None:
+        g0 = V.conj().T@V
+        norm_err = max(float(np.abs(x.conj().T@x-g0).max()) for x in Y)
     out = dict(final=Y[-1].copy(), times_ns=times, nfev=nfev, elapsed_s=time.perf_counter()-started, engine=engine, schedule=s,
                schedule_sha256=digest(s), norm_error=norm_err, rtol=rtol, atol=atol, carrier_time_offset_ns=t0)
+    if bath is not None:
+        out['quantum_jumps'] = jumps
+        out['trajectory_count'] = active
     if keep_states: out['states'] = Y
     return out

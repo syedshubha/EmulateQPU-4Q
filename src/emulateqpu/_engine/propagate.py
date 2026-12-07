@@ -75,7 +75,7 @@ def validate_schedule(model, schedule):
         f['duration_ns'] = _real(f.get('duration_ns', T-f['start_ns']), 'flux duration', .01, 2000.)
         if f['start_ns']+f['duration_ns'] > T+1e-12 or f['duration_ns'] <= line['tau_ns']*line['settling_time_constants']:
             raise ValueError('Flux pulse with its settling time must fit inside the schedule')
-        if not 0 <= idle+line['gain']*f['amplitude_Phi0'] <= .47: raise ValueError('Delivered flux may leave the supported SQUID branch')
+        if abs(idle+line['gain']*f['amplitude_Phi0']) >= .47: raise ValueError('Delivered flux may leave the supported SQUID branch')
     drives = s.setdefault('drives', [])
     if not isinstance(drives, list) or len(drives) > 64: raise ValueError('At most 64 microwave pulses')
     for d in drives:

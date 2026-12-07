@@ -29,7 +29,7 @@ class MeshStudyTests(unittest.TestCase):
         path.write_text(level, encoding="utf-8")
         bridges = [bridge["label"] for bridge in record.get("ground_bridges", [])]
         groups = {name: number for number, name in enumerate(["enclosure", *sheets, *bridges], 1)}
-        return groups, {"air": 501, "substrate": 514}, 1000 * (list(design.LADDER_MESHES).index(level) + 1)
+        return groups, {"air": 501, "substrate": 514}, 1000 * (list(design.ALL_LADDER_MESHES).index(level) + 1)
 
     def _prepare(self, *, order=2, full_assembly=False, legacy=False):
         with patch.object(design, "_mesh_design", side_effect=self._mesh):
@@ -51,7 +51,7 @@ class MeshStudyTests(unittest.TestCase):
         raw.mkdir()
         plan = self._launch_plan(case, tag=tag, ranks=ranks)
         count = read_json(case / "field-inputs.json")["tetrahedra"]
-        terminal_count = len(read_json(case / "design.json")["island_order"])
+        terminal_count = len(design.electrostatic_terminals(read_json(case / "design.json")))
         atomic_json(raw / "palace.json", {"GitTag": tag, "Problem": {"MPISize": ranks, "MeshElements": count + solved_delta},
                                           "ElapsedTime": {"Counts": {"Adaptation": adapt}},
                                           "LinearSolver": {"TotalSolves": terminal_count}})
@@ -84,6 +84,9 @@ class MeshStudyTests(unittest.TestCase):
         self.assertTrue(report["intervals"][1]["passed"])
         self.assertEqual(len(report["intervals"][0]["differential_EC_nearest_neighbors"]), 6)
         self.assertAlmostEqual(report["intervals"][1]["metrics"]["terminal_C_relative_frobenius"], .01)
+        mode = report["intervals"][0]["fixed_EJ_local_f01"]["q1"]
+        self.assertAlmostEqual(mode["delta_MHz"], 1000 * (mode["fine_GHz"] - mode["coarse_GHz"]))
+        self.assertGreater(mode["delta_MHz"], 0.0)
 
     def test_unverified_inconsistent_or_partial_records_cannot_pass(self):
         self._prepare()
@@ -97,6 +100,17 @@ class MeshStudyTests(unittest.TestCase):
         report = mesh_study.analyze_study(self.study, self.root / "inconsistent", diagnostic_unbound=True)
         self.assertEqual(report["status"], "INCONSISTENT_EXECUTION")
         self.assertEqual(report["levels"][2]["status"], "INVALID")
+
+    def test_resource_stopped_level_is_incomplete(self):
+        self._prepare()
+        first = next(iter(design.LADDER_MESHES))
+        receipt = self._write_launch(first)
+        receipt.update(status="FAILED", resource_stop="WALL_TIME_LIMIT", returncode=-15)
+        atomic_json(self.study / first / design.LADDER_OUTPUT_DIRECTORY / "execution.json", receipt)
+        report = mesh_study.analyze_study(self.study, self.root / "report")
+        self.assertEqual(report["status"], "INCOMPLETE")
+        self.assertEqual(report["levels"][0]["status"], "INCOMPLETE")
+        self.assertEqual(report["levels"][0]["reason"], "WALL_TIME_LIMIT")
 
     def test_source_bound_p2_and_tampered_native_receipts(self):
         self._prepare(full_assembly=True)
@@ -130,6 +144,25 @@ class MeshStudyTests(unittest.TestCase):
         self.assertEqual([level["mesh_settings"]["maximum_tetrahedra"] for level in study["levels"]],
                          [200_000] * len(design.LADDER_MESHES))
 
+    def test_refined_ladder_keeps_thresholds_and_checks_both_intervals(self):
+        with patch.object(design, "_mesh_design", side_effect=self._mesh):
+            study = mesh_study.prepare_study(self.study, legacy=True, ladder="refined")
+        names = list(design.REFINED_LADDER_MESHES)
+        self.assertEqual([level["level"] for level in study["levels"]], names)
+        self.assertEqual(study["thresholds"], mesh_study.THRESHOLDS)
+        self.assertEqual([level["mesh_settings"]["conductor_edge_mm"] for level in study["levels"]],
+                         [0.008, 0.0058, 0.0042])
+        status = mesh_study.analyze_study(self.study, self.root / "pending")
+        self.assertEqual(status["ladder"], "refined")
+        self.assertEqual(status["status"], "INCOMPLETE")
+        for name, scale in zip(names, (1.03, 1.02, 1.0)):
+            self._write_launch(name, scale=scale, tag="b676277")
+        report = mesh_study.analyze_study(self.study, self.root / "report", diagnostic_unbound=True)
+        self.assertEqual(report["status"], "DIAGNOSTIC_CONVERGED")
+        self.assertEqual([(interval["coarse"], interval["fine"]) for interval in report["intervals"]],
+                         list(zip(names, names[1:])))
+        self.assertFalse(report["electrostatic_mesh_qualified"])
+
     def test_shared_ladder_cli_preserves_one_design_across_levels(self):
         frequencies = [6.40, 6.62, 6.84, 7.08]
         shared_design, _ = design.four_qubit_design(readout_topology="shared", drive_gap_um=40,
@@ -142,7 +175,7 @@ class MeshStudyTests(unittest.TestCase):
             case = self.study / level
             self.assertEqual(read_json(case / "design.json"), shared_design)
             static = read_json(case / "electrostatic.json")["Boundaries"]
-            self.assertEqual(len(static["Terminal"]), 14)
+            self.assertEqual(len(static["Terminal"]), 23)
             surfaces = read_json(case / "field-inputs.json")["physical_surface_ids"]
             self.assertTrue(all(surfaces[bridge["label"]] in static["Ground"]["Attributes"]
                                 for bridge in shared_design["ground_bridges"]))

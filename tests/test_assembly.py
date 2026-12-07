@@ -46,7 +46,13 @@ class AssemblyTests(unittest.TestCase):
                     self.assertGreater(row["C"], 0)
                     self.assertGreater(row["L"], 0)
                     self.assertNotIn("Excitation", row)
-                self.assertEqual(len(configs["electrostatic"]["Boundaries"]["Terminal"]), 14)
+                static = configs["electrostatic"]["Boundaries"]
+                self.assertEqual(len(static["Terminal"]), 33 if chip["readout_topology"] == "dedicated" else 30)
+                flux = next(row for row in design["electrostatic_control_terminals"] if row["label"] == "flux_c01")
+                self.assertEqual(set(flux["conductors"]),
+                                 {"flux_c01", "carrier_signal_flux_c01", "bond_flux_c01_signal"})
+                biased = {tag for row in static["Terminal"] for tag in row["Attributes"]}
+                self.assertFalse(biased.intersection(static["Ground"]["Attributes"]))
                 self.assertEqual(len(configs["electrostatic"]["Domains"]["Materials"]), 4)
 
     def test_prepare_assembly_binds_both_frozen_layouts(self):

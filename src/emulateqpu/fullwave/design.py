@@ -35,14 +35,23 @@ LADDER_MESHES = {
     "ladder-medium": (0.012, 0.44),
     "ladder-fine": (0.008, 0.35),
 }
+REFINED_LADDER_MESHES = {
+    "ladder-refined-coarse": (0.008, 0.35),
+    "ladder-refined-medium": (0.0058, 0.285),
+    "ladder-refined-fine": (0.0042, 0.23),
+}
+ALL_LADDER_MESHES = {**LADDER_MESHES, **REFINED_LADDER_MESHES}
 LADDER_OUTPUT_DIRECTORY = "electrostatic-raw"
 
 
 def ladder_mesh_settings(refinement, *, legacy=False):
-    edge_size, volume_size = LADDER_MESHES[refinement]
+    edge_size, volume_size = ALL_LADDER_MESHES[refinement]
+    maximum = 200_000 if legacy else 550_000
+    if refinement in REFINED_LADDER_MESHES:
+        maximum = 800_000 if legacy else 1_800_000
     return {"conductor_edge_mm": edge_size, "bulk_mm": volume_size,
             "near_edge_mm": 0.006, "influence_mm": 0.090,
-            "samples_per_curve": 500, "maximum_tetrahedra": 200_000 if legacy else 550_000}
+            "samples_per_curve": 500, "maximum_tetrahedra": maximum}
 
 
 def _chain_sheets(bounds, *, drive_gap_um=None):
@@ -285,6 +294,9 @@ def four_qubit_design(*, legacy=False, readout_topology="dedicated", readout_fre
                               "junction_bias": "fixed idle flux, identical in field and electrostatic binding",
                               "port_type": "lumped 50-ohm sheet ports in a finite PEC enclosure"}}
     if channels is not None:
+        terminals = [*DRIVE_PORTS, *(row["resonator"] for row in channels),
+                     *dict.fromkeys(row["feedline"] for row in channels)]
+        record["electrostatic_control_terminals"] = [{"label": name, "conductors": [name]} for name in terminals]
         record["readout_channels"] = channels
         record["readout_cpw"] = cpw
         record["assumptions"]["ground_return"] = "coplanar ground segments bonded at ideal PEC enclosure walls"
@@ -305,7 +317,7 @@ def _mesh_design(design, sheets, path, refinement):
     import gmsh
 
     legacy = design["schema"] == LEGACY_DESIGN_SCHEMA
-    if refinement in LADDER_MESHES:
+    if refinement in ALL_LADDER_MESHES:
         settings = ladder_mesh_settings(refinement, legacy=legacy)
         edge_size, volume_size = settings["conductor_edge_mm"], settings["bulk_mm"]
         near_edge, influence = settings["near_edge_mm"], settings["influence_mm"]
@@ -406,6 +418,19 @@ def _mesh_design(design, sheets, path, refinement):
         gmsh.finalize()
 
 
+def electrostatic_terminals(design):
+    """Ordered equipotential groups, including the historical island-only designs."""
+    islands = [{"label": name, "conductors": [name]} for name in design["island_order"]]
+    terminals = islands + design.get("electrostatic_control_terminals", [])
+    labels = [row["label"] for row in terminals]
+    conductors = [name for row in terminals for name in row["conductors"]]
+    if (len(labels) != len(set(labels)) or len(conductors) != len(set(conductors))
+            or not set(conductors) <= set(design["conductors"])
+            or any(not row["conductors"] for row in terminals)):
+        raise ValueError("Electrostatic terminals must name disjoint conductor groups")
+    return terminals
+
+
 def _configs(design, groups, materials, n_modes, train_GHz, holdout_GHz):
     permittivity = design.get("material_permittivity")
     if permittivity is None:
@@ -416,11 +441,12 @@ def _configs(design, groups, materials, n_modes, train_GHz, holdout_GHz):
               "Solver": {"Order": 2, "Linear": {"Type": "Default", "Tol": 1e-10, "MaxIts": 400}}}
     ground = [groups["enclosure"], *(groups[name] for name in design["conductors"]),
               *(groups[bridge["label"]] for bridge in design.get("ground_bridges", ()))]
+    terminals = [{"Index": i, "Attributes": [groups[name] for name in row["conductors"]]}
+                 for i, row in enumerate(electrostatic_terminals(design), 1)]
+    biased = {tag for row in terminals for tag in row["Attributes"]}
     static = deepcopy(common)
     static.update(Problem={"Type": "Electrostatic", "Output": "electrostatic-output"},
-                  Boundaries={"Ground": {"Attributes": sorted(set(ground) - {groups[k] for k in design["island_order"]})},
-                              "Terminal": [{"Index": i, "Attributes": [groups[k]]}
-                                           for i, k in enumerate(design["island_order"], 1)]})
+                  Boundaries={"Ground": {"Attributes": sorted(set(ground) - biased)}, "Terminal": terminals})
     jjs = [{"Index": row["port"], "Attributes": [groups[f"port_jj_{row['label']}"]],
             "Direction": row["direction"], "L": row["inductance_H"], "C": row["capacitance_F"]}
            for row in design["junctions"]]
@@ -453,7 +479,7 @@ def _electrostatic_options(config, refinement, order, full_assembly):
     config["Solver"]["Order"] = order
     if full_assembly:
         config["Solver"]["PartialAssemblyOrder"] = order + 1
-    if refinement in LADDER_MESHES:
+    if refinement in ALL_LADDER_MESHES:
         config["Problem"]["Output"] = LADDER_OUTPUT_DIRECTORY
 
 
@@ -478,7 +504,7 @@ def prepare_design(output, *, refinement="coarse", frequency_grids=None, electro
                    electrostatic_full_assembly=False, legacy=False, readout_topology="dedicated",
                    readout_frequencies_GHz=None, drive_gap_um=None):
     """Mesh a frozen geometry, write fresh Palace inputs, and record their SHA-256 hashes."""
-    if refinement not in ("coarse", "fine", *LADDER_MESHES):
+    if refinement not in ("coarse", "fine", *ALL_LADDER_MESHES):
         raise ValueError(f"Unknown mesh refinement {refinement!r}")
     if type(electrostatic_order) is not int or electrostatic_order not in (1, 2):
         raise ValueError("Electrostatic order must be 1 or 2")
@@ -491,7 +517,7 @@ def prepare_design(output, *, refinement="coarse", frequency_grids=None, electro
     groups, materials, cells = _mesh_design(design, sheets, output / "mesh.msh", refinement)
     configs = _configs(design, groups, materials, 12 if legacy else 24, train, holdout)
     _electrostatic_options(configs["electrostatic"], refinement, electrostatic_order, electrostatic_full_assembly)
-    settings = ladder_mesh_settings(refinement, legacy=legacy) if refinement in LADDER_MESHES else None
+    settings = ladder_mesh_settings(refinement, legacy=legacy) if refinement in ALL_LADDER_MESHES else None
     return _write_field_inputs(output, design, configs, groups, materials, cells, refinement, settings=settings)
 
 

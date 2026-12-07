@@ -5,8 +5,10 @@ studies default to the four-resonator, dedicated-feedline layout. Pass
 `--readout-topology shared` to `prepare` for the shared-feedline layout, or
 `--legacy` for the
 original single-readout layout used in the published diagnostic. The PEC
-enclosure, silicon substrate, fourteen island terminals, grounded auxiliary
-electrodes, and junction capacitances are fixed within each study. Gmsh
+enclosure, silicon substrate, terminal inventory, and junction capacitances
+are fixed within each study. All layouts have fourteen island terminals. The
+four-resonator layouts also solve for the drive pads, resonators, and feedlines
+as electrostatic terminals. Gmsh
 refines near the island edges, the junction sheets, the drive pads, and the
 readout conductors. Each level uses its edge target inside a 6 µm band and
 transitions toward its bulk target over 90 µm from the edges. The three meshes
@@ -19,6 +21,15 @@ are generated separately. [Gmsh size field reference](https://gmsh.info/doc/texi
 | `ladder-fine` | 8 µm | 0.35 mm | 380,108 | 121,184 |
 
 These are input mesh counts observed with Gmsh 4.15.2.
+
+The refined ladder starts at the standard fine setting, then reduces the edge
+targets to 5.8 and 4.2 µm and the bulk targets to 0.285 and 0.23 mm. Select it
+with `--ladder refined` on `prepare` or `register` and use levels
+`ladder-refined-coarse`, `ladder-refined-medium`, and `ladder-refined-fine`
+when launching runs. This starts a new study with the same 2% gates and preserves
+the standard ladder and its reports. Gmsh 4.15.2 generated 121,184, 188,517,
+and 471,271 tetrahedra for the three refined meshes on the original layout.
+The finer levels may require higher memory and wall-time limits.
 
 ## Run on a workstation
 
@@ -45,13 +56,18 @@ uv run --locked --extra physical python -m emulateqpu.fullwave.mesh_study \
   analyze "$work/study" "$work/report"
 ```
 
-The launcher retains stdout, stderr, elapsed time, observed peak memory, and native output per level. The analyzer verifies the recorded build, rank/thread settings, inputs, and outputs. It confirms all fourteen terminal solves and zero solution-adaptive iterations. Palace may bisect elements at under-resolved interior boundaries during geometric preprocessing. Any change in effective tetrahedron count must match the exact adjustment Palace reports in its log, and the effective counts must increase across the ladder. [Palace preprocessing source](https://github.com/awslabs/palace/blob/b92aef83ecfe6d360c4b3d83e2122986297f6778/palace/utils/geodata.cpp#L3222-L3236)
+The launcher retains stdout, stderr, elapsed time, observed peak memory, and native output per level. The analyzer verifies the recorded build, rank/thread settings, inputs, outputs, terminal solve count, and zero solution-adaptive iterations. A wall-time or memory stop leaves that level incomplete. Palace may bisect elements at under-resolved interior boundaries during geometric preprocessing. Any change in effective tetrahedron count must match the exact adjustment Palace reports in its log, and the effective counts must increase across the ladder. [Palace preprocessing source](https://github.com/awslabs/palace/blob/b92aef83ecfe6d360c4b3d83e2122986297f6778/palace/utils/geodata.cpp#L3222-L3236)
 
 For laptop diagnostics, prepare the same meshes with `--order 1` or use another local Palace build. Pass `--diagnostic` to each `run` under those conditions. `register` can also freeze pre-generated ladder cases, and `analyze --diagnostic-unbound` can read an earlier standard local launcher receipt. Use the same `--order` and `--full-assembly` choices with `register` that were used for preparation. For Palace wrappers that split paths at spaces, use a scratch path without spaces or a direct executable. Diagnostic results carry a separate status and cannot certify the P2 pinned configuration.
 
 ## Interpret the report
 
-The analyzer uses the 14 × 14 terminal capacitance matrix $C$ and evaluates the 7 × 7 differential charging-energy matrix $E_C/h$ in GHz using the fixed junction capacitances and a linear solve. It checks the terminal inventory, finite entries, reciprocity, the Maxwell capacitance sign convention, and positive definiteness. It screens both successive mesh intervals with the same registered limits.
+The analyzer compares the complete terminal capacitance matrix $C$. It uses
+the 14 × 14 island block, fixed junction capacitances, and a linear solve to
+evaluate the 7 × 7 differential charging-energy matrix $E_C/h$ in GHz. It
+checks the terminal inventory, finite entries, reciprocity, the Maxwell
+capacitance sign convention, and positive definiteness. It screens both
+successive mesh intervals with the same registered limits.
 
 | Quantity | Limit for each interval |
 | --- | ---: |
@@ -59,7 +75,7 @@ The analyzer uses the 14 × 14 terminal capacitance matrix $C$ and evaluates the
 | Frobenius norm of the differential $E_C/h$ change, divided by the refined matrix norm | 2% |
 | Largest relative change among the seven diagonal $E_C/h$ entries | 2% |
 
-The report also retains each matrix, the diagonal changes by mode, and signed off-diagonal $E_C/h$ changes in MHz for consecutive qubit–coupler pairs. A failed or incomplete study writes `mesh-report.json` and exits with status `2`. Only a completed preregistered P2 study with verified source binding and both intervals below every limit sets `electrostatic_mesh_qualified` to `true`. Underlying modes, electromagnetic response, and measurements have separate acceptance criteria. [Electrodynamic workflow](FULLWAVE.md)
+The report also retains each matrix, the diagonal changes by mode, and signed off-diagonal $E_C/h$ changes in MHz for consecutive qubit–coupler pairs. Each interval includes `fixed_EJ_local_f01`, the isolated cosine-transmon transition computed at the design's junction energy on both meshes. This reports sensitivity to the charging energy alone. A failed or incomplete study writes `mesh-report.json` and exits with status `2`. Only a completed preregistered P2 study with verified source binding and both intervals below every limit sets `electrostatic_mesh_qualified` to `true`. Underlying modes, electromagnetic response, and measurements have separate acceptance criteria. [Electrodynamic workflow](FULLWAVE.md)
 
 ## Local diagnostic result for the original layout
 
@@ -75,3 +91,7 @@ medium-to-fine changes were 5.59% for terminal capacitance, 5.29% for the
 differential charging-energy matrix, and 7.84% for the largest diagonal
 change. The three values exceeded the 2% limits. The laptop screen records
 both solver configurations, mesh counts, and capacitance tables. [Mesh screen evidence](../reproducibility/mesh-ladder/README.md)
+
+The largest P2 diagonal change was on `q1`. With the design's fixed
+$E_J/h=14.2$ GHz, the isolated cosine-transmon transition changed from
+4.041 to 4.202 GHz (+161 MHz) between those two meshes.

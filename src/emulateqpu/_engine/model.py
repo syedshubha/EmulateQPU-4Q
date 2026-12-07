@@ -93,7 +93,7 @@ def validate_cell(cell):
     if not isinstance(cell, dict): raise ValueError('Explicit cell object required')
     c = deepcopy(cell)
     allowed = {'schema', 'name', 'mode_labels', 'mode_roles', 'EC_matrix_GHz', 'EJ_idle_GHz', 'idle_flux_Phi0',
-               'ncut', 'lines', 'parameter_origin', 'provenance', 'assumptions'}
+               'ncut', 'lines', 'drive_lines', 'flux_lines', 'parameter_origin', 'provenance', 'assumptions'}
     if set(c)-allowed: raise ValueError('Unknown cell fields: '+str(sorted(set(c)-allowed)))
     if c.get('schema') != CELL_SCHEMA: raise ValueError('Unsupported cell schema')
     roles = c.get('mode_roles')
@@ -114,9 +114,9 @@ def validate_cell(cell):
     c['EJ_idle_GHz'] = ej.tolist()
     flux = c.get('idle_flux_Phi0', [0.]*m)
     if not isinstance(flux, list) or len(flux) != m: raise ValueError('One idle flux per mode required')
-    flux = [_real(x, 'idle flux', 0., .45) for x in flux]
+    flux = [_real(x, 'idle flux', -.45, .45) for x in flux]
     if any(f != 0 for f, r in zip(flux, roles) if r == 'data'): raise ValueError('Fixed-frequency data modes have no flux')
-    if any(f >= .45 for f in flux): raise ValueError('Idle flux must stay below .45 Phi0')
+    if any(abs(f) >= .45 for f in flux): raise ValueError('Idle flux must satisfy |Phi/Phi0| < .45')
     c['idle_flux_Phi0'] = flux
     if type(c.get('ncut')) is not int or not 16 <= c['ncut'] <= 48: raise ValueError('Charge cutoff must be an integer 16..48')
     lines = c.get('lines', {})
@@ -130,6 +130,26 @@ def validate_cell(cell):
             'settling_time_constants': _real(line['settling_time_constants'], 'settling', 3., 10.),
             'rise_fraction': _real(line['rise_fraction'], 'rise fraction', .05, .5)}
     c['lines'] = lines
+    for key in ('drive_lines', 'flux_lines'):
+        if key in c and (not isinstance(c[key], dict) or any(not isinstance(n, str) or not n for n in c[key])):
+            raise ValueError(key+' must map physical line labels to transfer coefficients')
+    for name, coefficients in c.get('drive_lines', {}).items():
+        if not isinstance(coefficients, list) or len(coefficients) != m:
+            raise ValueError(name+' needs one signed drive coefficient per mode')
+        c['drive_lines'][name] = [_real(v, name+' drive coefficient') for v in coefficients]
+    for name, line in c.get('flux_lines', {}).items():
+        if not isinstance(line, dict) or set(line) != {'transfer_Phi0_per_mA', 'tau_ns',
+                                                        'settling_time_constants', 'rise_fraction'}:
+            raise ValueError(name+' needs a current transfer and its line response')
+        transfer = line['transfer_Phi0_per_mA']
+        if not isinstance(transfer, dict) or set(transfer) != set(couplers) or not couplers:
+            raise ValueError(name+' needs one signed flux coefficient per coupler')
+        c['flux_lines'][name] = {
+            'transfer_Phi0_per_mA': {q: _real(v, name+' flux coefficient') for q, v in transfer.items()},
+            'tau_ns': _real(line['tau_ns'], 'current line tau', 0., 5.),
+            'settling_time_constants': _real(line['settling_time_constants'], 'current settling', 3., 10.),
+            'rise_fraction': _real(line['rise_fraction'], 'current rise fraction', .05, .5),
+        }
     origin = c.get('parameter_origin', 'assumed_circuit')
     if origin not in ('assumed_circuit', 'extracted_full_cell', 'assembled_from_cells', 'supplied_fit', 'calibrated'):
         raise ValueError('Unsupported parameter_origin')

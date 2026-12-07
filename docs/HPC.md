@@ -76,6 +76,32 @@ directory, and retain the previous records.
 
 ## Circuit study arrays
 
+### Chain noise and trajectory studies
+
+A chain request can carry the following optional `noise` object.
+
+```json
+{
+  "model": "local_markov_trajectories",
+  "trajectories": 32,
+  "modes": {
+    "q0": {
+      "T1_ns": 42000,
+      "T2_ns": 56000,
+      "thermal_excited_population": 0.012,
+      "two_level_defects": [{"frequency_GHz": 5.12, "coupling_MHz": 0.2, "linewidth_MHz": 4.0}]
+    }
+  },
+  "flux_noise_Phi0_sqrt_ns": {"c01": 0.00002}
+}
+```
+
+`T1_ns` is the population time constant of the isolated 0–1 pair. Its upward and downward rates add to `1/T1_ns`, and their ratio gives the declared steady-state excited population. Higher adjacent transitions use oscillator matrix-element scaling and detailed balance at the idle local energy gaps. `T2_ns` sets the intrinsic 0–1 pure dephasing rate to `1/T2_ns - 1/(2*T1_ns)` above lifetimes already specified. Heating into higher levels and additional defect or flux baths contribute separately. A defect adds weak-coupling Lorentzian relaxation at each fixed idle transition frequency. Its linewidth is the full width at half maximum. The SQUID white-flux term uses the instantaneous first derivative of the Hamiltonian and vanishes to first order at a flux sweet spot. These models use local idle-basis jumps projected into the retained space and require a basis ladder if excitation truncation can suppress thermal transitions. Low-frequency drift, `1/f` noise and coherent defect dynamics require different models.
+
+The trajectories evolve through waits, pulses, feedback latency and the interval before the endpoint measurement. Each shot of a multi-input process shares its jumps across all input columns. A finite trajectory ensemble estimates the channel with sampling error and preserves its trace in expectation for each input. A checkpoint rebuilds the same noise stream from the request seed and compiled stage index. To use the Slurm array, create tasks with identical device, program, and bath parameters and a distinct top-level `seed` for each task. Pool unconditional populations and process metrics with weights proportional to each task's initial trajectory count. For a classified measurement, pool each record's probability and its unnormalized conditional state before renormalizing. Use variability across independent seeds to assess sampling error.
+
+### Configure the site profile
+
 Use a circuit profile with the installed Python interpreter and a run directory
 visible at the same path on all participating nodes. Set `max_array_size`
 to the smaller of the site's `MaxArraySize` and any per-array task limit. The

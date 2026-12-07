@@ -162,7 +162,6 @@ def validate_request(request):
     except jsonschema.ValidationError as e: raise ValueError(e.message) from e
     # Also rejects nonfinite values that Python JSON would otherwise accept.
     digest(r)
-    if r.get('noise') is not None: raise ValueError('Chain noise is not implemented; no substitution is made')
     if r['engine'] == 'cavity':
         if set(r)-{'schema','engine','cavity','resources','name','seed','purpose'}:
             raise ValueError('Cavity requests use the cavity specification, not chain fields')
@@ -181,6 +180,15 @@ def validate_request(request):
     if any(d > 2*c['ncut']+1 for d in dims): raise ValueError('Local dimension exceeds the finite charge basis')
     if any(dims[i] < 3 for i,role in enumerate(c['mode_roles']) if role == 'data'):
         raise ValueError('Data modes need three levels to represent leakage')
+    if r.get('noise') is not None:
+        from ._engine.noise import validate_noise
+
+        if type(r.get('seed', 0)) is not int:
+            raise ValueError('Noise seed must be an integer')
+        validate_noise(c, r['noise'])
+        noisy_modes = set(r['noise'].get('modes', {})) | set(r['noise'].get('flux_noise_Phi0_sqrt_ns', {}))
+        if any(dims[c['mode_labels'].index(label)] < 2 for label in noisy_modes):
+            raise ValueError('Bath-coupled modes need at least two retained levels')
     enc = r['model']['encoding']; _labels(enc['labels'], nd, 'encoding')
     initial = r['initial']
     if initial.get('kind') != 'encoding' or set(initial)-{'kind','labels'}:

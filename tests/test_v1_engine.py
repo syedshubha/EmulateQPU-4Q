@@ -204,6 +204,22 @@ class EngineContracts(unittest.TestCase):
         self.assertEqual(mode_order(3), ['q0', 'c01', 'q1', 'c12', 'q2'])
         self.assertEqual(mode_order(5), ['q0', 'c01', 'q1', 'c12', 'q2', 'c23', 'q3', 'c34', 'q4'])
 
+    def test_physical_voltage_pulse_matches_signed_mode_pulses(self):
+        from scipy.constants import elementary_charge, h
+
+        cell = copy.deepcopy(self.model.cell)
+        couplings = [.09, -.024, .013]
+        cell['drive_lines'] = {'drive_q0': couplings}
+        model = build_model(cell, (3, 3, 3))
+        common = {'duration_ns': .42, 'envelope': 'cosine', 'frequency_GHz': 5.1, 'phase_rad': .2}
+        physical = {'duration_ns': .42, 'drives': [{**common, 'line': 'drive_q0', 'amplitude_uV': 2.}]}
+        factor = 2*elementary_charge/h*1e-15*2.
+        explicit = {'duration_ns': .42, 'drives': [{**common, 'mode': label, 'amplitude_GHz': factor*coefficient}
+                    for label, coefficient in zip(cell['mode_labels'], couplings, strict=True)]}
+        actual = propagate_states(model, physical, model.encoding, carrier_time_offset_ns=4.2)
+        expected = propagate_states(model, explicit, model.encoding, carrier_time_offset_ns=4.2)
+        np.testing.assert_allclose(actual['final'], expected['final'], atol=3e-12, rtol=0.)
+
     def test_split_carrier_clock_matches_uninterrupted(self):
         pulse = dict(mode='q0', start_ns=0., duration_ns=2., amplitude_GHz=.012,
                      frequency_GHz=4.7, phase_rad=.41, envelope='square')

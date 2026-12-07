@@ -117,7 +117,17 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
                         affected.update(ch.get('level_shifts_MHz',{}))
                     if affected-set(labels): raise ValueError('Unknown QND response mode label')
                     response_labels=math.prod(dims[labels.index(q)] for q in affected)
-                    response_bytes=256*response_labels**2+64*response_labels*len(channels)*inst.get('response_order',32)
+                    order=inst.get('response_order',32)
+                    field_poles=[(ch['drive_frequency_GHz'],ch['field_pole']) for ch in channels if 'field_pole' in ch]
+                    if field_poles:
+                        from ._engine.measurement import readout_quadrature_chunks
+                        from ._engine.program import measurement_interval_ns
+                        duration=measurement_interval_ns(op)
+                        drive=inst.get('drive_duration_ns',min(200.,duration))
+                        quadrature=order*sum(readout_quadrature_chunks(duration,drive,order,field_poles))
+                    else:
+                        quadrature=order
+                    response_bytes=256*response_labels**2+64*response_labels*len(channels)*quadrature
                     qnd_response_workspace+=response_bytes
                 if inst.get('model','ideal_projective')=='ideal_projective':
                     branches*=math.prod(dims[labels.index(q)] for q in op['qubits']) if inst.get('resolution')=='all_levels' else 2**nq+1
@@ -132,7 +142,9 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
         encoding=16*D*enc_columns
         from emulateqpu._engine.model import DENSE_ENCODING_LIMIT
         dense_encoding=64*D*D if D<=DENSE_ENCODING_LIMIT and m['encoding']['kind']=='dressed' else 16*D*128
-        factors=columns;maximum_factors=factors
+        noise = r.get('noise')
+        trajectories = noise.get('trajectories', 1) if noise is not None else 1
+        factors=columns*trajectories;maximum_factors=factors
         for op in operations:
             if op.get('op')=='measure' and op.get('instrument',{}).get('model')=='dispersive_qnd_heterodyne': factors*=D
             if op.get('op')=='reset':
@@ -152,7 +164,17 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
             maximum_factors=max(maximum_factors,factors)
         factor_bytes=16*D*maximum_factors+16*maximum_factors**2
         branch_state=branches*max(factor_bytes*4,state*4)
-        workspace=24*state+dense_encoding+branch_state+qnd_response_workspace
+        schedules = [op.get('schedule', op.get('concurrent')) for op in operations if op.get('op') in ('evolve', 'measure')]
+        can_idle = (any(op.get('op') == 'wait' or op.get('condition') is not None for op in operations)
+                    or any(s is None or not (s.get('drives') or s.get('flux')) for s in schedules))
+        idle_spectral = 32*D*D if can_idle and noise is None and D <= DENSE_ENCODING_LIMIT else 0
+        solver_history = 16*D*maximum_factors*branches*r['solver']['samples']
+        noisy_operators = 0
+        if noise is not None:
+            lifetime_terms = sum(2*dims[labels.index(label)]+1 for label in noise.get('modes', {}))
+            flux_terms = sum(2*dims[labels.index(label)]**2 for label in noise.get('flux_noise_Phi0_sqrt_ns', {}))
+            noisy_operators = 32*D*(1+lifetime_terms+flux_terms)
+        workspace=24*state+max(dense_encoding,idle_spectral)+branch_state+qnd_response_workspace+solver_history+noisy_operators
         checkpoint_count=len(operations)+sum(op.get('condition') is not None for op in operations)
         request_json_bytes=len(json.dumps(r,allow_nan=False).encode())
         model_export=operator+encoding+8*D*(len(dims)+3)+24*sum(d*d for d in dims)
@@ -168,7 +190,9 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
                    'dense_density_bytes':16*D*D,'dense_process_bytes':16*D**4,
                    'model_export_bytes':model_export,'checkpoint_count_upper_bound':checkpoint_count,
                    'checkpoint_payload_bytes':checkpoint_payload,'metadata_output_allowance_bytes':metadata_allowance,
-                   'branch_factor_columns_upper_bound':maximum_factors,'operator_nnz_upper_estimate':nnz_bound,'saved_samples':r['solver']['samples']}
+                   'branch_factor_columns_upper_bound':maximum_factors,'operator_nnz_upper_estimate':nnz_bound,
+                   'idle_spectral_workspace_bytes':idle_spectral,'propagated_samples_workspace_bytes':solver_history,
+                   'trajectory_replicates':trajectories,'bath_operators_bytes':noisy_operators,'saved_samples':r['solver']['samples']}
         if output>r['resources'].get('max_output_mb',1024)*1024**2: raise ValueError('Output estimate exceeds budget')
         carrier_work = _carrier_work(operations)
     per=int(peak);aggregate=workers*per

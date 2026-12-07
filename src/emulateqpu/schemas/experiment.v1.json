@@ -124,7 +124,46 @@
       ]
     },
     "noise": {
-      "type": "null"
+      "oneOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "required": ["model"],
+          "properties": {
+            "model": {"const": "local_markov_trajectories"},
+            "trajectories": {"type": "integer", "minimum": 1, "maximum": 1024},
+            "modes": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "minProperties": 1,
+                "properties": {
+                  "T1_ns": {"type": "number", "exclusiveMinimum": 0},
+                  "T2_ns": {"type": "number", "exclusiveMinimum": 0},
+                  "thermal_excited_population": {"type": "number", "minimum": 0, "exclusiveMaximum": 0.5},
+                  "two_level_defects": {
+                    "type": "array",
+                    "maxItems": 32,
+                    "items": {
+                      "type": "object",
+                      "required": ["frequency_GHz", "coupling_MHz", "linewidth_MHz"],
+                      "properties": {
+                        "frequency_GHz": {"type": "number", "exclusiveMinimum": 0},
+                        "coupling_MHz": {"type": "number", "exclusiveMinimum": 0},
+                        "linewidth_MHz": {"type": "number", "exclusiveMinimum": 0}
+                      },
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "flux_noise_Phi0_sqrt_ns": {"type": "object", "additionalProperties": {"type": "number", "minimum": 0}}
+          },
+          "additionalProperties": false
+        }
+      ]
     },
     "solver": {
       "type": "object",

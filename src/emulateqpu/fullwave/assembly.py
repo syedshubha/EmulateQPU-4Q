@@ -147,6 +147,24 @@ def assembly_geometry(chip, carrier, *, flux_transfer=False):
             "dielectric_loss_tangent": 0.0,
         },
     }
+    # Bonded traces and their signal ribbons are one equipotential terminal.
+    routes = {row["label"]: [row["conductor"]] for row in carrier["carrier_sites"]}
+    die_traces = {row["label"]: row["conductor"] for row in chip["signal_contacts"]}
+    for site in bonded["bonded"]:
+        external = site["carrier_site"]
+        routes[external].extend((f"bond_{external}_signal", die_traces[site["die_site"]]))
+    terminal_groups = {}
+    for port in ports:
+        if not port["active"]:
+            continue
+        name = die_traces[port["die_site"]] if port["kind"] == "readout" else port["label"]
+        terminal_groups.setdefault(name, []).extend(routes[port["label"]])
+    for row in chip["purcell_filters"]:
+        for source in ("resonator", "filter"):
+            terminal_groups[row[source]] = [row[source]]
+    design["electrostatic_control_terminals"] = [
+        {"label": name, "conductors": list(dict.fromkeys(group))} for name, group in terminal_groups.items()
+    ]
     if flux_transfer:
         from .flux_geometry import add_flux_apertures
 

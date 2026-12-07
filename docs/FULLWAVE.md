@@ -79,7 +79,7 @@ To export straight from CAD, use `layout OUTPUT --readout-topology shared`.
 
 The full-wave configuration targets upstream Palace v0.18.0 at `b92aef83ecfe6d360c4b3d83e2122986297f6778`. Start with the upstream CPW and single-transmon examples using the same build that will run the chip. Freeze each reference mesh and configuration. For the CPW, compare complex scattering and power at a common reference plane with a port extension. For the single-transmon example, reproduce its eigenmode frequencies and junction participation before interpreting the four-qubit model. The upstream CPW example compares numeric wave ports and lumped ports. The chip prototype uses oriented lumped 50 Ω sheet ports with explicit reference planes. [Palace release](https://github.com/awslabs/palace/releases/tag/v0.18.0) · [CPW example sources](https://github.com/awslabs/palace/tree/b92aef83ecfe6d360c4b3d83e2122986297f6778/examples/cpw) · [Single-transmon example](https://awslabs.github.io/palace/stable/examples/transmon/)
 
-Run both eigenmode inputs, then the fine electrostatic input and the two fine driven grids after allocating resources. Preserve the raw `palace.json` metadata, eigenmode tables, solved mesh parts, and electric fields. For local runs, use the bound launcher for each stage, for example `python -m emulateqpu.fullwave solve /scratch/qpu4/coarse eigenmode --executable /opt/palace/bin/palace`. On Slurm, plan each mesh/config pair and render it to the corresponding `*-slurm` directory under its case directory. The reducer consumes completed raw output and checks its run receipt, planned config hash, and input mesh hash. The electrostatic input uses the fine mesh, excites the fourteen islands, and grounds the auxiliary conductors. This is the explicit terminated static baseline for the same fixed junction biases. [HPC workflow](HPC.md)
+Run both eigenmode inputs, then the fine electrostatic input and the two fine driven grids after allocating resources. Preserve the raw `palace.json` metadata, eigenmode tables, solved mesh parts, and electric fields. For local runs, use the bound launcher for each stage, for example `python -m emulateqpu.fullwave solve /scratch/qpu4/coarse eigenmode --executable /opt/palace/bin/palace`. On Slurm, plan each mesh/config pair and render it to the corresponding `*-slurm` directory under its case directory. The reducer consumes completed raw output and checks its run receipt, planned config hash, and input mesh hash. The nonlegacy electrostatic input excites the fourteen islands, the drive traces, and the readout conductors. Mounted cases also excite the flux traces and treat each bonded signal route as one equipotential group. The island block describes the circuit with the external terminals held at zero voltage. The island-to-terminal block supplies the signed control coefficients. Archived island-only designs retain their terminal order. [HPC workflow](HPC.md)
 
 The driven training and held-out scans are distinct input files. Each physical port receives its own excitation index. The default scan covers 1.8 to 10 GHz. The qualification report checks that all seven junctions have distinct participating modes inside that band. It also checks held-out complex scattering error across the complete matrix and in both directions of each physical readout path. Use a fine local sweep around any narrow feature, since resonances between training and held-out samples can evade these checks. To prepare a refined grid in a fresh directory, pass `--frequency-grids` with JSON `train_GHz` and `holdout_GHz` arrays.
 
@@ -146,7 +146,7 @@ uv run --locked python -m emulateqpu.fullwave qualify /scratch/qpu4/coarse /scra
 
 For mounted assemblies and distributed saves, supply samples from a separate native evaluator to `fullwave overlap`. The evaluator needs the assembly material permittivities and must account for every saved partition. The NumPy archive contains `points_mm` with shape `(points, 3)`, positive volume and permittivity `weights`, complex `coarse_E` and `fine_E` with shape `(modes, points, 3)`, and `coarse_modes` and `fine_modes` in `eig.csv` order. The scalar strings `coarse_fields_sha256` and `fine_fields_sha256` hold `emulateqpu.io.digest` of each eigenmode file-hash map. The map contains `palace.json`, `eig.csv`, `port-EPR.csv`, `port-Q.csv`, `domain-E.csv` and every solved mesh and electric field part path relative to the field root. Record the sampling method and confirm that a denser common-point rule supports the overlap.
 
-The reducer screens eigen residuals, cross-mesh frequency and mode continuity, electric/magnetic energy, modal loss balance, and passive reciprocal scattering. It then compares complex interpolation from the training grid against independent held-out field samples. The acceptance cutoffs are in the qualification report. An incomplete or failed case cannot produce a passing model. The model uses first-order quartic energy-participation quantization and a separate small-signal response calculation. Use `electrostatic-cell.json` for the electrostatic circuit comparison and the EPR artifact for the field-derived response. [Palace energy-participation conventions](https://awslabs.github.io/palace/stable/reference/#energy-participation-ratios) · [EPR quantization](https://doi.org/10.1038/s41534-021-00461-8)
+The reducer screens eigen residuals, cross-mesh frequency and mode continuity, electric/magnetic energy, modal loss balance, and passive reciprocal scattering. It then compares complex interpolation from the training grid against independent held-out field samples. The acceptance cutoffs are in the qualification report. An incomplete or failed case cannot produce a passing model. The model uses first-order quartic energy-participation quantization and a separate small-signal response calculation. Use `electrostatic-cell.json` for the electrostatic circuit and `model.json` for the field-derived response. The experiment builder combines their applicable control and readout parameters. [Palace energy-participation conventions](https://awslabs.github.io/palace/stable/reference/#energy-participation-ratios) · [EPR quantization](https://doi.org/10.1038/s41534-021-00461-8)
 
 ## Exercise the reduced model
 
@@ -221,6 +221,59 @@ quality factor requires independently constrained loss parameters or
 measurements. [Complex resonance fits and coupling conventions](https://arxiv.org/abs/1410.3365)
 
 ### Connect the RF model to the pulse engine
+
+Build an experiment after `qualify` produces a passing reduction. The
+builder verifies the artifact hashes and fits the chain's idle Josephson
+energies to the seven assigned EPR transitions. Supply a JSON map keyed by
+mode label with `--targets` to fit a different set of idle frequencies. The
+request records the before/after transition frequencies and mode assignment
+weights. The refit uses three local levels and excitation cap two. It
+preserves the extracted charging matrix and validates a finite circuit model.
+
+```sh
+uv run --locked python -m emulateqpu.fullwave from-extraction reduction extracted-experiment \
+  --schedule physical-pulses.json
+uv run --locked emulateqpu plan extracted-experiment/experiment.json
+uv run --locked emulateqpu run extracted-experiment/experiment.json --output extracted-run
+```
+
+Pass `--mesh-report` to bind a passing electrostatic convergence report for
+the exact terminal table and `--flux-transfer` to bind a passing static
+matrix for the same design. A missing mesh report leaves the convergence
+flag false. `--line-responses` accepts a map from current line to
+`tau_ns`, `settling_time_constants`, and `rise_fraction`. The default
+physical current transfer is instantaneous. The compatibility controls that
+specify flux directly use ideal line response in the generated experiment.
+
+In a version 2 schedule, a microwave pulse with `line: "drive_q0"` takes
+`amplitude_uV` at the equipotential chip terminal. The signed voltage-to-charge
+coefficient multiplies (2eV/h) in every coupled mode. The differential island
+basis uses (Q_I=-2e Dn) for electron pairs. A flux pulse with
+`line: "flux_c01"` takes `amplitude_mA`, or `samples_mA` with a sampled
+shape. Its current waveform contributes to every coupler flux through the
+signed transfer matrix. The simulator admits delivered values on
+`abs(flux_Phi0) < 0.47`. Supply `phase_reference` on a physical microwave
+pulse when it should follow a particular qubit's virtual-Z frame. A physical
+line without that field uses the laboratory carrier phase.
+
+Pass `--readout-modes` with the field-identified resonator mode IDs keyed by
+readout qubit. The instrument uses the quartic cross-Kerr coefficients for
+state-dependent shifts and the eigenmode port losses for linewidths and shared
+tone excitation. It reports the complex through and leakage contribution to
+the empty-state IQ from the solved scattering matrix. A shared physical port
+has one scattering entry per tone frequency. The internal loading of individual
+resonators comes from their distinct mode and port participation. Set the incident amplitude of a channel to zero in the request to
+probe spectator response to other tones. The reduced readout instrument integrates each pole's residual field through the declared
+window and checks the end-of-window photon occupation against a configurable
+limit set by `max_residual_photons`, which defaults to 0.0001 per pole. It starts each window from vacuum. Dispersive readout uses frozen
+bare levels and separated receiver bands. Keep pole assignments and
+linewidth fits from sufficiently dense, qualified field data.
+
+`--radiative-trajectories N` maps the EPR data-mode port losses to local
+Markovian T1 channels. Treat this as a projected radiative-loss approximation
+at the solved bias, independent of intrinsic dissipation and measurement-induced
+transitions. Compare repeatedly pulsed readout with an explicit resonator
+memory model and measured relaxation before interpreting a real workload.
 
 Use the junction participation of the converged modes to derive the idle
 multilevel Hamiltonian, and test its transition frequencies, anharmonicities

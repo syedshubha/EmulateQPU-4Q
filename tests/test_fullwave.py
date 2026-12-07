@@ -58,7 +58,7 @@ class FullwaveTests(unittest.TestCase):
         n_cells = 1 if refinement == "coarse" else 2
         atomic_json(case / "field-inputs.json", {"schema": "emulateqpu.fullwave.inputs.v1",
                                                 "refinement": refinement, "tetrahedra": n_cells,
-                                                "design_sha256": digest(self.design),
+                                                "design_sha256": digest(self.design), "physical_surface_ids": surfaces,
                                                 "files_sha256": {path.name: file_hash(path) for path in case.iterdir()},
                                                 "palace": {"tag": design.PALACE_TAG, "commit": design.PALACE_COMMIT}})
         for name in cfg:
@@ -97,10 +97,17 @@ class FullwaveTests(unittest.TestCase):
                [[i, 1e-20, (1 - fraction) * 1e-20, 0., fraction * 1e-20]
                 for i, fraction in zip(modes, energy_fractions)])
         _table(eigen / "port-Q.csv", ["m", *[f"κ_ext[{p}] (GHz)" for p in ports]],
-               [[i, *[2 * imag / len(ports)] * len(ports)] for i in modes])
-        islands = range(1, len(self.design["island_order"]) + 1)
-        _table(case / "electrostatic-output" / "terminal-C.csv", ["i", *[f"C[i][{i}] (F)" for i in islands]],
-               [[i, *[35e-15 if i == j else 0. for j in islands]] for i in islands])
+               [[i, *[(-1 if j == ports[-1] else 1)*2*imag/len(ports) for j in ports]] for i in modes])
+        terminals = design.electrostatic_terminals(self.design)
+        indices = np.arange(1, len(terminals) + 1)
+        capacitance = 65e-15*np.eye(len(terminals))
+        labels = [row["label"] for row in terminals]
+        if "drive_q0" in labels:
+            source = labels.index("drive_q0")
+            for island, coupling in [(0, -2e-15), (3, -.2e-15)]:
+                capacitance[island, source] = capacitance[source, island] = coupling
+        _table(case / "electrostatic-output" / "terminal-C.csv", ["i", *[f"C[i][{i}] (F)" for i in indices]],
+               [[i, *row] for i, row in zip(indices, capacitance, strict=True)])
         for label, grid, gain in (("driven-train", self.train, .5), ("driven-holdout", self.holdout, holdout_gain)):
             headers, data = ["f (GHz)"], []
             for p in ports:
@@ -144,7 +151,7 @@ class FullwaveTests(unittest.TestCase):
         self.assertGreater(manifest["tetrahedra"], 1000)
         self.assertEqual(file_hash(path / "mesh.msh"), manifest["files_sha256"]["mesh.msh"])
         static, driven = (read_json(path / name) for name in ("electrostatic.json", "driven-train.json"))
-        self.assertEqual(len(static["Boundaries"]["Terminal"]), 14)
+        self.assertEqual(len(static["Boundaries"]["Terminal"]), 26)
         ports = driven["Boundaries"]["LumpedPort"]
         excited = [p for p in ports if "Excitation" in p]
         self.assertEqual([p["Excitation"] for p in excited], list(range(1, 13)))
@@ -212,6 +219,60 @@ class FullwaveTests(unittest.TestCase):
         (artifact / "model.json").write_text("{}")
         with self.assertRaisesRegex(ValueError, "integrity mismatch"):
             response.load_model(artifact)
+
+    def test_synthetic_extraction_runs_with_signed_drive_and_field_readout(self):
+        from emulateqpu.api import run_request
+        from emulateqpu.fullwave.extraction import from_extraction
+        from emulateqpu.fullwave.flux_transfer import FLUX_TRANSFER_SCHEMA
+
+        self.design, _ = design.four_qubit_design(readout_topology="shared")
+        coarse, fine, overlap, _, _ = self._inputs()
+        artifact = self.root / "run-artifact"
+        self.assertTrue(reduction.qualify_reduction(coarse, fine, overlap, artifact, synthetic=True)["passed"])
+        with self.assertRaisesRegex(ValueError, "Synthetic extraction"):
+            from_extraction(artifact)
+        modes = dict(zip(design.DATA_QUBITS, range(8, 12), strict=True))
+        schedule = {"duration_ns": .075, "drives": [{"line": "drive_q0", "frequency_GHz": 4.4,
+                                                    "amplitude_uV": 1., "envelope": "square"}]}
+        transfer_path = self.root / "flux-transfer.json"
+        transfer = {"schema": FLUX_TRANSFER_SCHEMA, "passed": True, "design_sha256": digest(self.design),
+                    "loop_order": ["c01", "c12", "c23"], "line_order": ["flux_c01", "flux_c12", "flux_c23"],
+                    "applied_flux_per_current_Phi0_per_mA": [[.1, .005, .01], [-.002, .1, .01], [.001, .002, .1]]}
+        atomic_json(transfer_path, transfer)
+        modes_path = self.root / "readout-modes.json"
+        schedule_path = self.root / "schedule.json"
+        experiment = self.root / "extracted-experiment"
+        atomic_json(modes_path, modes)
+        atomic_json(schedule_path, schedule)
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(["from-extraction", str(artifact), str(experiment), "--allow-synthetic",
+                                   "--readout-modes", str(modes_path), "--flux-transfer", str(transfer_path),
+                                   "--schedule", str(schedule_path), "--radiative-trajectories", "2"]), 0)
+        request = read_json(experiment / "experiment.json")
+        cell = request["device"]["cell"]
+        self.assertEqual(cell["flux_lines"]["flux_c01"]["transfer_Phi0_per_mA"]["c12"], -.002)
+        self.assertEqual(cell["flux_lines"]["flux_c01"]["tau_ns"], 0.)
+        self.assertEqual(cell["lines"]["c01"]["tau_ns"], 0.)
+        self.assertGreater(request["noise"]["modes"]["q0"]["T1_ns"], 0.)
+        atomic_json(transfer_path, {**transfer, "design_sha256": "mismatch"})
+        with self.assertRaisesRegex(ValueError, "same design"):
+            from_extraction(artifact, flux_transfer=transfer_path, allow_synthetic=True)
+        q0, c01, *_ = cell["drive_lines"]["drive_q0"]
+        self.assertLess(q0, 0.)
+        self.assertGreater(c01, 0.)
+        refit = cell["provenance"]["junction_refit"]
+        self.assertGreater(abs(refit["before_GHz"]["q0"]-refit["target_GHz"]["q0"]), .001)
+        for q in design.MODE_ORDER:
+            self.assertAlmostEqual(refit["after_GHz"][q], refit["target_GHz"][q], places=6)
+        result = run_request(request, self.root / "experiment")
+        self.assertEqual(result["status"], "PASS")
+        readout = result["trace"][-1]["instrument"][0]["field_readout"]
+        self.assertEqual(readout["channels"][0]["mode_id"], 8)
+        self.assertNotEqual(readout["channels"][0]["level_shifts_MHz"]["q1"][1], 0.)
+        self.assertGreater(readout["channels"][0]["external_kappa_per_ns"], 0.)
+        self.assertEqual(readout["channels"][0]["output_coupling_sign"], -1.)
+        self.assertNotEqual(readout["receiver_linear_background_IQ"][0], [0., 0.])
+        self.assertLess(readout["max_end_pole_photons"], readout["residual_photon_limit"])
 
     def test_failed_holdout_keeps_report_and_withholds_model(self):
         coarse, fine, overlap, _, _ = self._inputs(holdout_gain=.25)
@@ -284,7 +345,7 @@ class FullwaveTests(unittest.TestCase):
         cell = validate_cell(read_json(artifact / "electrostatic-cell.json"))
         self.assertAlmostEqual(cell["EJ_idle_GHz"][1], sum(row["EJ_GHz"] for row in coupler))
         cj = sum(row["capacitance_F"] for row in coupler)
-        self.assertAlmostEqual(cell["EC_matrix_GHz"][1][1], elementary_charge**2 / (h * 1e9 * (35e-15 + 2 * cj)))
+        self.assertAlmostEqual(cell["EC_matrix_GHz"][1][1], elementary_charge**2 / (h * 1e9 * (65e-15 + 2 * cj)))
         model = response.load_model(artifact)
         self.assertEqual(np.shape(model["zero_point_phase_rad"])[1], 10)
         self.assertLess(model["zero_point_phase_rad"][1][1], 0.)

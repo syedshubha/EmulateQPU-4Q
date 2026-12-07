@@ -15,7 +15,7 @@ Follows the declared semantics of digital_twin/adaptive_program.py (the earlier 
   played with phase_rad - beta_q.
 - observe: records branch probabilities, idle-Hamiltonian term energies and populations at that clock time.
 
-Numerical model only. Replacement reset channels are explicit; no relaxation or classical-electronics model is included.
+Numerical model only. Replacement reset channels and optional local Markov baths are explicit.
 """
 from __future__ import annotations
 
@@ -101,8 +101,10 @@ def _condition_ok(cond, record):
 def _frame_schedule(model, schedule, frame):
     s = deepcopy(schedule); labels = model.cell['mode_labels']
     for d in s.get('drives', []):
-        i = labels.index(d['mode'])
-        if i in model.data_modes: d['phase_rad'] = d.get('phase_rad', 0.)-float(frame[model.data_modes.index(i)])
+        reference = d.get('mode', d.get('phase_reference'))
+        if reference is not None and labels.index(reference) in model.data_modes:
+            i = labels.index(reference)
+            d['phase_rad'] = d.get('phase_rad', 0.)-float(frame[model.data_modes.index(i)])
     s.pop('output_phases_rad', None)
     return s
 
@@ -111,19 +113,25 @@ def _idle(T):
     return dict(duration_ns=T, flux=[], drives=[])
 
 
-def _evolve_group(model, branches, schedule, t0, solver):
+def _evolve_group(model, branches, schedule, t0, solver, bath, rng):
     """Evolve branches that share a schedule and frame with one stacked propagation."""
     if not branches or schedule['duration_ns'] == 0: return dict(nfev=0, seconds=0., norm_error=0.)
     sizes = [b.V.shape[1] for b in branches]
     V = np.hstack([b.V for b in branches])
     if V.shape[1] == 0: return dict(nfev=0, seconds=0., norm_error=0.)
-    o = propagate_states(model, schedule, V, carrier_time_offset_ns=t0, **solver)
+    columns = branches[0].block if bath is not None else None
+    o = propagate_states(model, schedule, V, carrier_time_offset_ns=t0, bath=bath, rng=rng,
+                         trajectory_columns=columns, **solver)
     k = 0
     for b, r in zip(branches, sizes): b.V = o['final'][:, k:k+r]; k += r
-    return dict(nfev=o['nfev'], seconds=o['elapsed_s'], norm_error=o['norm_error'], engine=o['engine'], schedule_sha256=o['schedule_sha256'])
+    event = dict(nfev=o['nfev'], seconds=o['elapsed_s'], norm_error=o['norm_error'], engine=o['engine'],
+                 schedule_sha256=o['schedule_sha256'])
+    if bath is not None:
+        event.update(quantum_jumps=o['quantum_jumps'], trajectory_count=o['trajectory_count'])
+    return event
 
 
-def _evolve_all(model, branches, schedule_for, t0, T, solver):
+def _evolve_all(model, branches, schedule_for, t0, T, solver, bath, rng):
     """schedule_for(branch) -> schedule (before framing) or None for idle. Groups by (schedule digest, frame)."""
     groups = {}
     for b in branches:
@@ -132,7 +140,7 @@ def _evolve_all(model, branches, schedule_for, t0, T, solver):
         key = (digest(s), tuple(np.round(b.frame, 15)))
         groups.setdefault(key, (s, []))[1].append(b)
     ev = []
-    for s, bs in groups.values(): ev.append(_evolve_group(model, bs, s, t0, solver))
+    for s, bs in groups.values(): ev.append(_evolve_group(model, bs, s, t0, solver, bath, rng))
     return ev
 
 
@@ -240,7 +248,7 @@ def compile_program(model, program):
 
 
 def run_program(model, program, *, energies=None, process_inputs=None,
-                checkpoint_callback=None, resume_state=None, stop_after_stages=None):
+                checkpoint_callback=None, resume_state=None, stop_after_stages=None, noise=None, noise_seed=0):
     """process_inputs (D x r): process mode. The columns are labelled inputs carried through every branch and Kraus
     block; program['initial'] is then ignored."""
     started = time.monotonic()
@@ -258,11 +266,25 @@ def run_program(model, program, *, energies=None, process_inputs=None,
     prune = _real(p.get('prune_probability', 0.), 'prune probability', 0., 1e-9)
     regions = p.get('regions')
     E = energies if energies is not None else EnergyTerms(model)
+    bath = None
     program_id = digest(p)
+    if noise is not None:
+        from .noise import build_bath
+
+        if type(noise_seed) is not int or noise_seed < 0:
+            raise ValueError('Noise seed must be a nonnegative integer')
+        bath = build_bath(model, noise)
+        program_id = digest({'program': p, 'noise': noise, 'noise_seed': noise_seed})
     if stop_after_stages is not None and (type(stop_after_stages) is not int or stop_after_stages < 1):
         raise ValueError('stop_after_stages must be a positive number of additional compiled stages')
     if resume_state is None:
         branches = [initial_branch(model, p.get('initial', {})) if process_inputs is None else ms.process_branch(process_inputs, len(model.data_modes))]
+        if bath is not None:
+            count = noise.get('trajectories', 1)
+            columns = branches[0].V
+            branch = ms.process_branch(np.tile(columns, (1, count))/np.sqrt(count), len(model.data_modes))
+            branch.block = columns.shape[1]
+            branches = [branch]
         p_in = branches[0].probability(); trace = []; pruned = 0.; discarded_total = 0.; observations = []; next_stage = 0; clock = 0.
     else:
         if resume_state.get('program_sha256') != program_id or resume_state.get('model_identity') != model.identity():
@@ -281,12 +303,14 @@ def run_program(model, program, *, energies=None, process_inputs=None,
     for cursor in range(next_stage, len(stages)):
         st = stages[cursor]
         t0 = st['start_ns']; T = st['duration_ns']; ev = dict(index=st['index'], op=st['op'], start_ns=t0, end_ns=st['end_ns'])
+        rng = np.random.default_rng(np.random.SeedSequence([noise_seed, cursor])) if bath is not None else None
         if st['op'] in ('wait', 'latency_wait'):
             sel = lambda b: None
-            ev['evolution'] = _evolve_all(model, branches, sel, t0, T, solver)
+            ev['evolution'] = _evolve_all(model, branches, sel, t0, T, solver, bath, rng)
         elif st['op'] == 'evolve':
             sch = st['schedule']; cond = st['condition']
-            ev['evolution'] = _evolve_all(model, branches, lambda b: sch if _condition_ok(cond, b.record) else None, t0, T, solver)
+            ev['evolution'] = _evolve_all(model, branches, lambda b: sch if _condition_ok(cond, b.record) else None,
+                                          t0, T, solver, bath, rng)
             ev['selected_records'] = [b.record for b in branches if _condition_ok(cond, b.record)]
         elif st['op'] == 'virtual_z':
             for b in branches:
@@ -307,7 +331,7 @@ def run_program(model, program, *, energies=None, process_inputs=None,
             ev['reset_model'] = st['reset_model']
         else:
             conc = st['concurrent']
-            ev['evolution'] = _evolve_all(model, branches, lambda b: conc, t0, T, solver)
+            ev['evolution'] = _evolve_all(model, branches, lambda b: conc, t0, T, solver, bath, rng)
             new = []; ev['instrument'] = []
             for b in branches:
                 if 'qnd' in st:
@@ -318,7 +342,10 @@ def run_program(model, program, *, energies=None, process_inputs=None,
                 masses = {}
                 for label, nb in outs:
                     prior_discard = nb.discarded_trace
-                    nb = ms.compress(nb, ctol)
+                    # Retain the declared ensemble size after a projective measurement.
+                    # SVD would merge identical trajectories into one future random draw.
+                    if bath is None:
+                        nb = ms.compress(nb, ctol)
                     # A branch's inherited history is shared by its descendants;
                     # only new loss at this event enters the global ledger.
                     discarded_total += nb.discarded_trace-prior_discard
@@ -336,7 +363,8 @@ def run_program(model, program, *, energies=None, process_inputs=None,
             branches=[b.copy() for b in branches], input_trace=p_in, trace=deepcopy(trace),
             observations=deepcopy(observations), pruned_probability=pruned,
             compression_discarded_trace=discarded_total,
-            solver=solver, program=p, rng_policy='Explicit per-measurement seed in the immutable program')
+            solver=solver, program=p, rng_policy=('Independent noise stream from request seed and stage cursor, plus explicit measurement seeds'
+                                                if bath is not None else 'Explicit per-measurement seed in the immutable program'))
         if checkpoint_callback is not None: checkpoint_callback(checkpoint)
         if stop_after_stages is not None and completed_here >= stop_after_stages: break
     probs = [b.probability() for b in branches]

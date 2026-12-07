@@ -222,14 +222,16 @@ def _run_request(request, output, *, resume_from=None, stop_after_stages=None, d
         labels=encoding_labels(model);V=model.encoding[:,[labels.index(x) for x in r['initial']['labels']]]
         if time.monotonic()>=deadline: raise WallTimeLimitError('Wall budget reached before propagation')
         result=run_program(model,_program(r),process_inputs=V,checkpoint_callback=checkpoint,
-                           resume_state=resume,stop_after_stages=stop_after_stages)
+                           resume_state=resume,stop_after_stages=stop_after_stages,
+                           noise=r.get('noise'),noise_seed=r.get('seed',0))
         if resume is not None and result['next_stage']==resume['next_stage']:
             checkpoint(resume)
     meta,arrays=_encode_branches(result['branches']);_npz_atomic(out/'states.npz',arrays)
     summary=_summary(model,result,r);complete=result['complete']
     observed=process_peak_rss_bytes()
     operation_checks=[x.get('evolution',[]) for x in result['trace']]
-    norm_errors=[float(item.get('norm_error',0.)) for group in operation_checks for item in group]
+    norm_errors=[float(item.get('norm_error',0.)) for group in operation_checks for item in group if 'quantum_jumps' not in item]
+    trajectory_errors=[float(item['norm_error']) for group in operation_checks for item in group if 'quantum_jumps' in item]
     max_norm_error=max(norm_errors,default=0.)
     checks={'probability_error':result['probability_error'],
             'probability_balance_error':result.get('probability_balance_error',result['probability_error']),
@@ -239,7 +241,12 @@ def _run_request(request, output, *, resume_from=None, stop_after_stages=None, d
             'propagation_norm_Gram_pass':bool(np.isfinite(norm_errors).all() and max_norm_error<=1e-7),
             'encoding_gram_error':model.analysis.get('encoding_gram_error'),
             'operation_checks':operation_checks}
-    ok=checks['probability_conserved'] and checks['propagation_norm_Gram_pass']
+    if r.get('noise') is not None:
+        checks['maximum_trajectory_trace_error']=max(trajectory_errors,default=0.)
+        checks['trajectory_trace_pass']=bool(np.isfinite(trajectory_errors).all() and checks['maximum_trajectory_trace_error']<=1e-7)
+        if summary['metrics']['unconditional_gate_fidelity'] is not None:
+            summary['metrics']['estimator']='Monte Carlo over joint labelled-input trajectories'
+    ok=checks['probability_conserved'] and checks['propagation_norm_Gram_pass'] and checks.get('trajectory_trace_pass',True)
     public={'schema':'emulateqpu.result.v1','status':('PASS' if ok else 'FAIL') if complete else 'CHECKPOINTED',
             'complete':complete,'request_sha256':identity,'input_sha256':identity,
             'model_sha256':digest(model.identity()),'model_identity':model.identity(),
@@ -258,6 +265,9 @@ def _run_request(request, output, *, resume_from=None, stop_after_stages=None, d
             'scientific_qualification':{'calibrated':r.get('calibration') is not None,'numerical_convergence':False,
                 'physical_validation':False,'scope':'Completed finite-model calculation; no automatic physical or convergence qualification'},
             'payload_sha256':{name:file_hash(out/name) for name in ('request.json','plan.json','model.json','model.npz','states.npz')}}
+    if r.get('noise') is not None:
+        public['noise']={**r['noise'],'trajectories':r['noise'].get('trajectories',1),'seed':r.get('seed',0)}
+        public['approximations'].append('Stochastic local Markov baths; channel trace preservation holds in the ensemble')
     atomic_json(out/'result.json',public);return public
 
 
