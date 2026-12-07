@@ -61,3 +61,7 @@ __pycache__/
 !/reproducibility/mesh-ladder/refined-p2/ladder-refined-medium-terminal-C.csv
 !/reproducibility/mesh-ladder/refined-p2/ladder-refined-fine-terminal-C.csv
 !/reproducibility/mesh-ladder/refined-p2/mesh-report.json
+!/reproducibility/mesh-ladder/refined-axes/
+!/reproducibility/mesh-ladder/refined-axes/axis-evidence.json
+!/reproducibility/mesh-ladder/refined-axes/ladder-axis-bulk-terminal-C.csv
+!/reproducibility/mesh-ladder/refined-axes/ladder-axis-edge-terminal-C.csv

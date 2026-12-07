@@ -48,3 +48,23 @@ supports replay of the numerical comparison. To rerun the field solves,
 prepare the legacy geometry with `--legacy --ladder refined --full-assembly`
 and use the pinned Palace executable and build manifest.
 [Workstation instructions](../../docs/MESH_QUALIFICATION.md#run-on-a-workstation)
+
+## Separate size changes
+
+With the medium edge setting fixed at 5.8 µm, reducing the bulk target
+from 0.285 to 0.23 mm produced a 252,558-tetrahedron mesh. Its native
+Palace v0.18.0 solve completed all fourteen terminals. The next comparison
+holds the finer bulk target fixed and changes the edge target to 4.2 µm,
+using the retained 471,271-tetrahedron fine case.
+
+| Step | Change in terminal capacitance | Change in differential charging energy | Fixed-`EJ` q1 shift |
+| --- | ---: | ---: | ---: |
+| Bulk target, with edge fixed at 5.8 µm | 11.35% | 10.83% | +218.6 MHz |
+| Edge target, with bulk fixed at 0.23 mm | 2.29% | 2.33% | +56.8 MHz |
+| Both targets, medium to fine | 13.86% | 12.89% | +275.4 MHz |
+
+The bulk step contributed 79% of the q1 frequency change along this path,
+and moved all seven modes by +196 to +251 MHz. The subsequent edge step
+moved them by +35 to +57 MHz. These comparisons diagnose the studied
+settings and leave the electrostatic mesh unqualified.
+[Axis evidence](refined-axes/axis-evidence.json)

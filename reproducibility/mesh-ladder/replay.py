@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 
 from emulateqpu.fullwave.design import four_qubit_design
+from emulateqpu.fullwave.mesh_axes import BULK, EDGE, FINE, MEDIUM
 from emulateqpu.fullwave.mesh_study import _interval, _local_frequency_changes, _matrices
 from emulateqpu.io import digest, file_hash, read_json
 
@@ -29,11 +30,40 @@ def replay_refined(root, design):
         coarse, fine = recorded["coarse"], recorded["fine"]
         interval = _interval(matrices[coarse], matrices[fine], design["mode_order"])
         assert_interval(interval, recorded, f"refined P2 {coarse} to {fine}")
-        frequencies = _local_frequency_changes(matrices[coarse][1], matrices[fine][1], design)
-        for mode, shifts in frequencies.items():
-            for key, value in shifts.items():
-                if not math.isclose(value, recorded["fixed_EJ_local_f01"][mode][key], rel_tol=1e-10, abs_tol=1e-10):
-                    raise ValueError(f"Isolated frequency shift changed for {mode} {coarse} to {fine}")
+        assert_frequencies(matrices[coarse][1], matrices[fine][1], recorded, design)
+
+
+def assert_frequencies(start, end, recorded, design):
+    for mode, shifts in _local_frequency_changes(start, end, design).items():
+        for key, value in shifts.items():
+            if not math.isclose(value, recorded["fixed_EJ_local_f01"][mode][key], rel_tol=1e-10, abs_tol=1e-10):
+                raise ValueError(f"Isolated frequency shift changed for {mode}")
+
+
+def replay_axes(root, design):
+    saved = read_json(root / "refined-axes" / "axis-evidence.json")
+    if digest(design) != saved["design_sha256"]:
+        raise ValueError("The current chip design differs from the axis diagnostic")
+    matrices = {}
+    for name, run in saved["runs"].items():
+        if run["status"] != "COMPLETE":
+            continue
+        folder = "refined-p2" if name in (MEDIUM, FINE) else "refined-axes"
+        table = root / folder / f"{name}-terminal-C.csv"
+        if file_hash(table) != run["raw_sha256"]["terminal-C.csv"]:
+            raise ValueError(f"Saved capacitance SHA-256 mismatch for {table.name}")
+        matrices[name], _ = _matrices(table, design)
+    for name, comparison in saved["comparisons"].items():
+        start, end = matrices[comparison["start"]], matrices[comparison["end"]]
+        assert_interval(_interval(start, end, design["mode_order"]), comparison, f"refined P2 {name}")
+        assert_frequencies(start[1], end[1], comparison, design)
+    if "interaction_relative_frobenius" in saved:
+        for i, key in enumerate(("terminal_C", "differential_EC")):
+            interaction = matrices[FINE][i] + matrices[MEDIUM][i] - matrices[BULK][i] - matrices[EDGE][i]
+            relative = np.linalg.norm(interaction) / np.linalg.norm(matrices[FINE][i])
+            if not math.isclose(relative, saved["interaction_relative_frobenius"][key], rel_tol=1e-10, abs_tol=1e-12):
+                raise ValueError(f"Refined mesh axis interaction changed for {key}")
+            print(f"refined P2 axis interaction  {key}={relative:.2%}")
 
 
 def assert_interval(interval, recorded, label):
@@ -67,6 +97,7 @@ def main():
             assert_interval(interval, recorded, f"{name} {coarse} to {fine}")
 
     replay_refined(root / "refined-p2", design)
+    replay_axes(root, design)
 
 
 if __name__ == "__main__":
