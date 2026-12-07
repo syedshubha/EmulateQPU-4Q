@@ -1,0 +1,672 @@
+{
+  "comparisons": {
+    "island_box_refinement": {
+      "differential_EC_diagonal_relative_by_mode": {
+        "c01": 0.012705387125837792,
+        "c12": 0.01260131077093001,
+        "c23": 0.011773981897179561,
+        "q0": 0.013253763392497992,
+        "q1": 0.01183820186155902,
+        "q2": 0.01212609042702466,
+        "q3": 0.011720074684876597
+      },
+      "differential_EC_nearest_neighbor_max_absolute_delta_MHz": 0.05980971618320917,
+      "differential_EC_nearest_neighbors": [
+        {
+          "coarse_MHz": -7.65421616034819,
+          "delta_MHz": 0.021079973005426467,
+          "fine_MHz": -7.633136187342763,
+          "modes": [
+            "q0",
+            "c01"
+          ]
+        },
+        {
+          "coarse_MHz": -7.7404071687600835,
+          "delta_MHz": 0.006491656314723884,
+          "fine_MHz": -7.73391551244536,
+          "modes": [
+            "c01",
+            "q1"
+          ]
+        },
+        {
+          "coarse_MHz": -7.691870357073801,
+          "delta_MHz": -0.03804758212451031,
+          "fine_MHz": -7.7299179391983115,
+          "modes": [
+            "q1",
+            "c12"
+          ]
+        },
+        {
+          "coarse_MHz": -7.570879806822268,
+          "delta_MHz": -0.05980971618320917,
+          "fine_MHz": -7.630689523005477,
+          "modes": [
+            "c12",
+            "q2"
+          ]
+        },
+        {
+          "coarse_MHz": -8.03286033342134,
+          "delta_MHz": -0.010826008616087249,
+          "fine_MHz": -8.043686342037427,
+          "modes": [
+            "q2",
+            "c23"
+          ]
+        },
+        {
+          "coarse_MHz": -7.196041037859149,
+          "delta_MHz": -0.05569442237658619,
+          "fine_MHz": -7.251735460235736,
+          "modes": [
+            "c23",
+            "q3"
+          ]
+        }
+      ],
+      "end": "ladder-island-box-fine",
+      "fixed_EJ_local_f01": {
+        "c01": {
+          "coarse_GHz": 3.6294106635067247,
+          "delta_MHz": 21.76892889243698,
+          "fine_GHz": 3.6511795923991617
+        },
+        "c12": {
+          "coarse_GHz": 3.6496755453820646,
+          "delta_MHz": 21.720162388999764,
+          "fine_GHz": 3.6713957077710644
+        },
+        "c23": {
+          "coarse_GHz": 3.67562038372145,
+          "delta_MHz": 20.43318111114578,
+          "fine_GHz": 3.696053564832596
+        },
+        "q0": {
+          "coarse_GHz": 4.700846748295483,
+          "delta_MHz": 29.845849332613916,
+          "fine_GHz": 4.730692597628097
+        },
+        "q1": {
+          "coarse_GHz": 4.584815325617001,
+          "delta_MHz": 26.039457780493436,
+          "fine_GHz": 4.610854783397494
+        },
+        "q2": {
+          "coarse_GHz": 4.636927046012795,
+          "delta_MHz": 26.986094512079006,
+          "fine_GHz": 4.663913140524874
+        },
+        "q3": {
+          "coarse_GHz": 4.820588905818271,
+          "delta_MHz": 27.064198170709375,
+          "fine_GHz": 4.84765310398898
+        }
+      },
+      "metrics": {
+        "differential_EC_diagonal_max_relative": 0.013253763392497992,
+        "differential_EC_relative_frobenius": 0.012296421170225953,
+        "terminal_C_relative_frobenius": 0.011629743423476438
+      },
+      "passed": true,
+      "start": "ladder-island-box",
+      "terminal_C_max_absolute_delta_fF": 1.7710780795000105
+    },
+    "local_vs_uniform_fine": {
+      "differential_EC_diagonal_relative_by_mode": {
+        "c01": 0.008736687944727334,
+        "c12": 0.011353224031534657,
+        "c23": 0.013153079122853843,
+        "q0": 0.008968929717210191,
+        "q1": 0.011858707205396519,
+        "q2": 0.014079629132596198,
+        "q3": 0.012019788825825791
+      },
+      "differential_EC_nearest_neighbor_max_absolute_delta_MHz": 0.18713236316021153,
+      "differential_EC_nearest_neighbors": [
+        {
+          "coarse_MHz": -7.633136187342763,
+          "delta_MHz": 0.14846403667359392,
+          "fine_MHz": -7.484672150669169,
+          "modes": [
+            "q0",
+            "c01"
+          ]
+        },
+        {
+          "coarse_MHz": -7.73391551244536,
+          "delta_MHz": 0.1550127196578155,
+          "fine_MHz": -7.578902792787544,
+          "modes": [
+            "c01",
+            "q1"
+          ]
+        },
+        {
+          "coarse_MHz": -7.7299179391983115,
+          "delta_MHz": 0.18713236316021153,
+          "fine_MHz": -7.5427855760381,
+          "modes": [
+            "q1",
+            "c12"
+          ]
+        },
+        {
+          "coarse_MHz": -7.630689523005477,
+          "delta_MHz": 0.0967192549768351,
+          "fine_MHz": -7.533970268028642,
+          "modes": [
+            "c12",
+            "q2"
+          ]
+        },
+        {
+          "coarse_MHz": -8.043686342037427,
+          "delta_MHz": 0.093670219252176,
+          "fine_MHz": -7.950016122785251,
+          "modes": [
+            "q2",
+            "c23"
+          ]
+        },
+        {
+          "coarse_MHz": -7.251735460235736,
+          "delta_MHz": 0.013190086608111905,
+          "fine_MHz": -7.238545373627623,
+          "modes": [
+            "c23",
+            "q3"
+          ]
+        }
+      ],
+      "end": "ladder-refined-fine",
+      "fixed_EJ_local_f01": {
+        "c01": {
+          "coarse_GHz": 3.6511795923991617,
+          "delta_MHz": 15.007859123275402,
+          "fine_GHz": 3.666187451522437
+        },
+        "c12": {
+          "coarse_GHz": 3.6713957077710644,
+          "delta_MHz": 19.657243858874907,
+          "fine_GHz": 3.6910529516299393
+        },
+        "c23": {
+          "coarse_GHz": 3.696053564832596,
+          "delta_MHz": 22.964975432084422,
+          "fine_GHz": 3.7190185402646803
+        },
+        "q0": {
+          "coarse_GHz": 4.730692597628097,
+          "delta_MHz": 20.25319503480194,
+          "fine_GHz": 4.750945792662899
+        },
+        "q1": {
+          "coarse_GHz": 4.610854783397494,
+          "delta_MHz": 26.223708751566654,
+          "fine_GHz": 4.637078492149061
+        },
+        "q2": {
+          "coarse_GHz": 4.663913140524874,
+          "delta_MHz": 31.549494569691916,
+          "fine_GHz": 4.695462635094566
+        },
+        "q3": {
+          "coarse_GHz": 4.84765310398898,
+          "delta_MHz": 27.908012040828822,
+          "fine_GHz": 4.875561116029809
+        }
+      },
+      "metrics": {
+        "differential_EC_diagonal_max_relative": 0.014079629132596198,
+        "differential_EC_relative_frobenius": 0.011586236277280703,
+        "terminal_C_relative_frobenius": 0.01203646889903558
+      },
+      "passed": true,
+      "start": "ladder-island-box-fine",
+      "terminal_C_max_absolute_delta_fF": 2.1951315555000015
+    },
+    "medium_to_island_box": {
+      "differential_EC_diagonal_relative_by_mode": {
+        "c01": 0.12650754298331898,
+        "c12": 0.11112817047796912,
+        "c23": 0.10540921008457374,
+        "q0": 0.11171348603327394,
+        "q1": 0.09943551219177656,
+        "q2": 0.10591947820313342,
+        "q3": 0.09454093857964997
+      },
+      "differential_EC_nearest_neighbor_max_absolute_delta_MHz": 0.3830910518842342,
+      "differential_EC_nearest_neighbors": [
+        {
+          "coarse_MHz": -7.271125108463956,
+          "delta_MHz": -0.3830910518842342,
+          "fine_MHz": -7.65421616034819,
+          "modes": [
+            "q0",
+            "c01"
+          ]
+        },
+        {
+          "coarse_MHz": -7.552885431951164,
+          "delta_MHz": -0.18752173680891981,
+          "fine_MHz": -7.7404071687600835,
+          "modes": [
+            "c01",
+            "q1"
+          ]
+        },
+        {
+          "coarse_MHz": -7.7184445432688396,
+          "delta_MHz": 0.02657418619503825,
+          "fine_MHz": -7.691870357073801,
+          "modes": [
+            "q1",
+            "c12"
+          ]
+        },
+        {
+          "coarse_MHz": -7.331685761828336,
+          "delta_MHz": -0.23919404499393204,
+          "fine_MHz": -7.570879806822268,
+          "modes": [
+            "c12",
+            "q2"
+          ]
+        },
+        {
+          "coarse_MHz": -7.935352220932033,
+          "delta_MHz": -0.09750811248930742,
+          "fine_MHz": -8.03286033342134,
+          "modes": [
+            "q2",
+            "c23"
+          ]
+        },
+        {
+          "coarse_MHz": -6.872165527147475,
+          "delta_MHz": -0.3238755107116747,
+          "fine_MHz": -7.196041037859149,
+          "modes": [
+            "c23",
+            "q3"
+          ]
+        }
+      ],
+      "end": "ladder-island-box",
+      "fixed_EJ_local_f01": {
+        "c01": {
+          "coarse_GHz": 3.4062952180234314,
+          "delta_MHz": 223.1154454832933,
+          "fine_GHz": 3.6294106635067247
+        },
+        "c12": {
+          "coarse_GHz": 3.4534489806340636,
+          "delta_MHz": 196.22656474800104,
+          "fine_GHz": 3.6496755453820646
+        },
+        "c23": {
+          "coarse_GHz": 3.4884425138605564,
+          "delta_MHz": 187.17786986089368,
+          "fine_GHz": 3.67562038372145
+        },
+        "q0": {
+          "coarse_GHz": 4.443474412874389,
+          "delta_MHz": 257.37233542109374,
+          "fine_GHz": 4.700846748295483
+        },
+        "q1": {
+          "coarse_GHz": 4.361680900025375,
+          "delta_MHz": 223.13442559162587,
+          "fine_GHz": 4.584815325617001
+        },
+        "q2": {
+          "coarse_GHz": 4.396036145582412,
+          "delta_MHz": 240.89090043038297,
+          "fine_GHz": 4.636927046012795
+        },
+        "q3": {
+          "coarse_GHz": 4.598152015755975,
+          "delta_MHz": 222.43689006229596,
+          "fine_GHz": 4.820588905818271
+        }
+      },
+      "metrics": {
+        "differential_EC_diagonal_max_relative": 0.12650754298331898,
+        "differential_EC_relative_frobenius": 0.10797796067758891,
+        "terminal_C_relative_frobenius": 0.11289762355523672
+      },
+      "passed": false,
+      "start": "ladder-refined-medium",
+      "terminal_C_max_absolute_delta_fF": 17.487086129799998
+    },
+    "uniform_refinement": {
+      "differential_EC_diagonal_relative_by_mode": {
+        "c01": 0.14514007353482217,
+        "c12": 0.1322935147566601,
+        "c23": 0.1275701892813545,
+        "q0": 0.13134801216788802,
+        "q1": 0.12064968052949882,
+        "q2": 0.12919685448820578,
+        "q3": 0.11590885853844439
+      },
+      "differential_EC_nearest_neighbor_max_absolute_delta_MHz": 0.366379846480149,
+      "differential_EC_nearest_neighbors": [
+        {
+          "coarse_MHz": -7.271125108463956,
+          "delta_MHz": -0.21354704220521384,
+          "fine_MHz": -7.484672150669169,
+          "modes": [
+            "q0",
+            "c01"
+          ]
+        },
+        {
+          "coarse_MHz": -7.552885431951164,
+          "delta_MHz": -0.026017360836380447,
+          "fine_MHz": -7.578902792787544,
+          "modes": [
+            "c01",
+            "q1"
+          ]
+        },
+        {
+          "coarse_MHz": -7.7184445432688396,
+          "delta_MHz": 0.17565896723073948,
+          "fine_MHz": -7.5427855760381,
+          "modes": [
+            "q1",
+            "c12"
+          ]
+        },
+        {
+          "coarse_MHz": -7.331685761828336,
+          "delta_MHz": -0.20228450620030614,
+          "fine_MHz": -7.533970268028642,
+          "modes": [
+            "c12",
+            "q2"
+          ]
+        },
+        {
+          "coarse_MHz": -7.935352220932033,
+          "delta_MHz": -0.01466390185321867,
+          "fine_MHz": -7.950016122785251,
+          "modes": [
+            "q2",
+            "c23"
+          ]
+        },
+        {
+          "coarse_MHz": -6.872165527147475,
+          "delta_MHz": -0.366379846480149,
+          "fine_MHz": -7.238545373627623,
+          "modes": [
+            "c23",
+            "q3"
+          ]
+        }
+      ],
+      "end": "ladder-refined-fine",
+      "fixed_EJ_local_f01": {
+        "c01": {
+          "coarse_GHz": 3.4062952180234314,
+          "delta_MHz": 259.89223349900567,
+          "fine_GHz": 3.666187451522437
+        },
+        "c12": {
+          "coarse_GHz": 3.4534489806340636,
+          "delta_MHz": 237.60397099587573,
+          "fine_GHz": 3.6910529516299393
+        },
+        "c23": {
+          "coarse_GHz": 3.4884425138605564,
+          "delta_MHz": 230.5760264041239,
+          "fine_GHz": 3.7190185402646803
+        },
+        "q0": {
+          "coarse_GHz": 4.443474412874389,
+          "delta_MHz": 307.4713797885096,
+          "fine_GHz": 4.750945792662899
+        },
+        "q1": {
+          "coarse_GHz": 4.361680900025375,
+          "delta_MHz": 275.39759212368597,
+          "fine_GHz": 4.637078492149061
+        },
+        "q2": {
+          "coarse_GHz": 4.396036145582412,
+          "delta_MHz": 299.4264895121539,
+          "fine_GHz": 4.695462635094566
+        },
+        "q3": {
+          "coarse_GHz": 4.598152015755975,
+          "delta_MHz": 277.40910027383416,
+          "fine_GHz": 4.875561116029809
+        }
+      },
+      "metrics": {
+        "differential_EC_diagonal_max_relative": 0.14514007353482217,
+        "differential_EC_relative_frobenius": 0.12886158222073588,
+        "terminal_C_relative_frobenius": 0.13860219180400943
+      },
+      "passed": false,
+      "start": "ladder-refined-medium",
+      "terminal_C_max_absolute_delta_fF": 20.216959406800004
+    }
+  },
+  "design_sha256": "2298c0b55dc8ae278ab1a043ca8e993438f8faf6b287d335fd4ab532dc2a4729",
+  "diagnostic": "island_box",
+  "electrostatic_mesh_qualified": false,
+  "plan_sha256": "94ca86423fdeccb07e6c707fb5b6f3824acb578b28b5500dba31d57edcf64d4d",
+  "raw_report_sha256": "480e89171fc08d6ea5deaa1b20367f8df3c006d976bf4f5d22d22fd491493d35",
+  "reference_study_sha256": "872fe2a07c3eb8be2380c160c89a87a3a22aae26d9440e8749bef31ca3bcf415",
+  "runs": {
+    "ladder-island-box": {
+      "config_sha256": "de4e0ace1eab3b04695f4412c3ed521fa3cf9bfb9b0d92f3a07921ea968b600d",
+      "elapsed_s": 487.8591004582122,
+      "field_inputs_sha256": "552b2a248e6e2eed2fb9136c7b1e4648abf23cafe515f9b7fd22d4dbd9a971f1",
+      "level": "ladder-island-box",
+      "matrix_checks": {
+        "C_min_eigenvalue_F": 9.23482394525211e-14,
+        "C_positive_mutual_max_F": 0.0,
+        "C_reciprocity_relative_max": 0.0,
+        "EC_min_eigenvalue_GHz": 0.1903495440041223
+      },
+      "mesh_settings": {
+        "bulk_mm": 0.285,
+        "conductor_edge_mm": 0.0058,
+        "influence_mm": 0.09,
+        "island_box": {
+          "air_height_mm": 0.18,
+          "substrate_depth_mm": 0.22,
+          "target_mm": 0.085,
+          "transition_mm": 0.08,
+          "xy_padding_mm": 0.18
+        },
+        "maximum_tetrahedra": 800000,
+        "near_edge_mm": 0.006,
+        "samples_per_curve": 500
+      },
+      "mesh_sha256": "1dfd496c3f8195edf84acfb8ce3769590d872530176f2399485bb8a5ed09da91",
+      "native_mesh_preprocessing": {
+        "added_tetrahedra": 0,
+        "local_bisection_iterations": 0
+      },
+      "observed_peak_rss_bytes": 2119417856,
+      "raw_sha256": {
+        "execution.json": "996c8e5f8d919785d0129dd63156565de4b15329d4eca419b4362f79e46ec185",
+        "launch_plan.json": "497982478cc38cd3cec93518e101c7ef0faecbfbe4897fb5040fb266b08191ca",
+        "palace.json": "09016d7e4124eede633e8fb85f544e32690d97673af66d2a00cb62c066e65183",
+        "stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout.log": "71b24da6ae0e1150b11de3e74c556820369e3789d60dfc8dea5bd3aad0ba615a",
+        "terminal-C.csv": "3bd8bbeaf81d1bd606863b64ce7afdb08062f58c72a194863507fb3492bf5c65"
+      },
+      "run_identity": {
+        "GitTag": "v0.18.0",
+        "executable_sha256": "4b3e40e7605339acf0ddd59128f361168642732943766af4f2523c700ef89741",
+        "mpi_ranks": 2,
+        "sibling_binary_sha256": [
+          "4b3e40e7605339acf0ddd59128f361168642732943766af4f2523c700ef89741"
+        ],
+        "threads_per_rank": 1
+      },
+      "solved_tetrahedra": 220412,
+      "source_pinned_and_bound": true,
+      "status": "COMPLETE",
+      "tetrahedra": 220412
+    },
+    "ladder-island-box-fine": {
+      "config_sha256": "de4e0ace1eab3b04695f4412c3ed521fa3cf9bfb9b0d92f3a07921ea968b600d",
+      "elapsed_s": 513.600973166991,
+      "field_inputs_sha256": "bd8d73ace2c9bb3b327e914046ad514cb8cc8a639c4e2c6705842a2fd8054edd",
+      "level": "ladder-island-box-fine",
+      "matrix_checks": {
+        "C_min_eigenvalue_F": 9.194431029332975e-14,
+        "C_positive_mutual_max_F": 0.0,
+        "C_reciprocity_relative_max": 0.0,
+        "EC_min_eigenvalue_GHz": 0.19283322050563426
+      },
+      "mesh_settings": {
+        "bulk_mm": 0.285,
+        "conductor_edge_mm": 0.0058,
+        "influence_mm": 0.09,
+        "island_box": {
+          "air_height_mm": 0.18,
+          "substrate_depth_mm": 0.22,
+          "target_mm": 0.06,
+          "transition_mm": 0.08,
+          "xy_padding_mm": 0.18
+        },
+        "maximum_tetrahedra": 800000,
+        "near_edge_mm": 0.006,
+        "samples_per_curve": 500
+      },
+      "mesh_sha256": "0c8d97adf5fab3793912b6d6812f3b8f040035a462b57598f06e1a969651f431",
+      "native_mesh_preprocessing": {
+        "added_tetrahedra": 0,
+        "local_bisection_iterations": 0
+      },
+      "observed_peak_rss_bytes": 2453929984,
+      "raw_sha256": {
+        "execution.json": "63956900e30171b21bde4d1718fa6a137aee733eb7b212d057d03843a48b56e1",
+        "launch_plan.json": "abb17eea195d9b38d584bc8b76507bf984c48e787c55e258d0f0eee89e95f5b0",
+        "palace.json": "9b3c7cc79f988c16c7e90424350e0034ae719075273e7433214217042dbace9e",
+        "stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout.log": "66b95a50b455c9502424c2d5962da34fa1e1f4dc93561d541eb7c74ebe8ee5fa",
+        "terminal-C.csv": "ea7dda151c658e21f0acac672e203c0b12018670a9b634f4777c65899492c4eb"
+      },
+      "run_identity": {
+        "GitTag": "v0.18.0",
+        "executable_sha256": "4b3e40e7605339acf0ddd59128f361168642732943766af4f2523c700ef89741",
+        "mpi_ranks": 2,
+        "sibling_binary_sha256": [
+          "4b3e40e7605339acf0ddd59128f361168642732943766af4f2523c700ef89741"
+        ],
+        "threads_per_rank": 1
+      },
+      "solved_tetrahedra": 257174,
+      "source_pinned_and_bound": true,
+      "status": "COMPLETE",
+      "tetrahedra": 257174
+    },
+    "ladder-refined-fine": {
+      "config_sha256": "de4e0ace1eab3b04695f4412c3ed521fa3cf9bfb9b0d92f3a07921ea968b600d",
+      "elapsed_s": 362.21928858431056,
+      "field_inputs_sha256": "58eefd52866d4d8ba4aa63f329eae4981f71723ce9944c3e0297ceda12658548",
+      "level": "ladder-refined-fine",
+      "matrix_checks": {
+        "C_min_eigenvalue_F": 9.187868608136402e-14,
+        "C_positive_mutual_max_F": 0.0,
+        "C_reciprocity_relative_max": 0.0,
+        "EC_min_eigenvalue_GHz": 0.19558332507952353
+      },
+      "mesh_settings": {
+        "bulk_mm": 0.23,
+        "conductor_edge_mm": 0.0042,
+        "influence_mm": 0.09,
+        "maximum_tetrahedra": 800000,
+        "near_edge_mm": 0.006,
+        "samples_per_curve": 500
+      },
+      "mesh_sha256": "5deec8dd00c03f89e57c7dddbda7634eddbdd4211259cd349cca18b677a44d8b",
+      "native_mesh_preprocessing": {
+        "added_tetrahedra": 0,
+        "local_bisection_iterations": 0
+      },
+      "observed_peak_rss_bytes": 4148314112,
+      "raw_sha256": {
+        "execution.json": "f79f353bf21118679849e1d27098e6d963d0bd555bebf78df7d6b625fec7ef46",
+        "launch_plan.json": "7e59d3a142bf4c5d729b67b0da70a27867362eca1fc63c85185402ab4220351a",
+        "palace.json": "3315c232184a9bf82340b9aab0122297e31201486bcfe42f7aec0eb707aed7a8",
+        "stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout.log": "547c81f5516ee3fd158d23bc3a4e6117fb4053c0c42a89e13a95d1464174e036",
+        "terminal-C.csv": "686d0fdc9bb22efde2efa5fa814b353f7661eb60edf38e4cd5feac51cdd3e4c3"
+      },
+      "run_identity": {
+        "GitTag": "v0.18.0",
+        "executable_sha256": "4b3e40e7605339acf0ddd59128f361168642732943766af4f2523c700ef89741",
+        "mpi_ranks": 2,
+        "sibling_binary_sha256": [
+          "4b3e40e7605339acf0ddd59128f361168642732943766af4f2523c700ef89741"
+        ],
+        "threads_per_rank": 1
+      },
+      "solved_tetrahedra": 471271,
+      "source_pinned_and_bound": true,
+      "status": "COMPLETE",
+      "tetrahedra": 471271
+    },
+    "ladder-refined-medium": {
+      "config_sha256": "de4e0ace1eab3b04695f4412c3ed521fa3cf9bfb9b0d92f3a07921ea968b600d",
+      "elapsed_s": 285.88834183383733,
+      "field_inputs_sha256": "646511b4b29ec0d6747f33ea1b888006c503fffa5b06dd7f09727032d30cb558",
+      "level": "ladder-refined-medium",
+      "matrix_checks": {
+        "C_min_eigenvalue_F": 9.568178529713695e-14,
+        "C_positive_mutual_max_F": 0.0,
+        "C_reciprocity_relative_max": 0.0,
+        "EC_min_eigenvalue_GHz": 0.1682775109526895
+      },
+      "mesh_settings": {
+        "bulk_mm": 0.285,
+        "conductor_edge_mm": 0.0058,
+        "influence_mm": 0.09,
+        "maximum_tetrahedra": 800000,
+        "near_edge_mm": 0.006,
+        "samples_per_curve": 500
+      },
+      "mesh_sha256": "c5f819b7792026a9cfc73ea6219b758def87832ad9181789b531b8593649d214",
+      "native_mesh_preprocessing": {
+        "added_tetrahedra": 0,
+        "local_bisection_iterations": 0
+      },
+      "observed_peak_rss_bytes": 3354329088,
+      "raw_sha256": {
+        "execution.json": "4c2237acd736efd8f598fabe7411c62c3f33ce21d3e3c41bf1faab55d22bd7bd",
+        "launch_plan.json": "9fec8f4946faa679765d63a397be0c04d9c6616232f58a0cd1e5f5492d57fa45",
+        "palace.json": "d4117abe8aa370b27ce5e30cf75062c54ec045e204e60c67c88ffa75e07707a3",
+        "stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout.log": "fd3d4e2c145fd6cedb3ab021f80ea47f214117a9a6e54222ee803bd46eb8c295",
+        "terminal-C.csv": "a6340d735819e71810e7b78da7eee359db6e986977ea4ed95b9f332153578aeb"
+      },
+      "run_identity": {
+        "GitTag": "v0.18.0",
+        "executable_sha256": "4b3e40e7605339acf0ddd59128f361168642732943766af4f2523c700ef89741",
+        "mpi_ranks": 2,
+        "sibling_binary_sha256": [
+          "4b3e40e7605339acf0ddd59128f361168642732943766af4f2523c700ef89741"
+        ],
+        "threads_per_rank": 1
+      },
+      "solved_tetrahedra": 188517,
+      "source_pinned_and_bound": true,
+      "status": "COMPLETE",
+      "tetrahedra": 188517
+    }
+  },
+  "schema": "emulateqpu.fullwave.mesh-axes-report.v1",
+  "status": "COMPLETE"
+}

@@ -40,16 +40,16 @@ def assert_frequencies(start, end, recorded, design):
                 raise ValueError(f"Isolated frequency shift changed for {mode}")
 
 
-def replay_axes(root, design):
-    saved = read_json(root / "refined-axes" / "axis-evidence.json")
+def replay_diagnostic(root, design, folder, filename):
+    saved = read_json(root / folder / filename)
     if digest(design) != saved["design_sha256"]:
         raise ValueError("The current chip design differs from the axis diagnostic")
     matrices = {}
     for name, run in saved["runs"].items():
         if run["status"] != "COMPLETE":
             continue
-        folder = "refined-p2" if name in (MEDIUM, FINE) else "refined-axes"
-        table = root / folder / f"{name}-terminal-C.csv"
+        table_folder = "refined-p2" if name in (MEDIUM, FINE) else folder
+        table = root / table_folder / f"{name}-terminal-C.csv"
         if file_hash(table) != run["raw_sha256"]["terminal-C.csv"]:
             raise ValueError(f"Saved capacitance SHA-256 mismatch for {table.name}")
         matrices[name], _ = _matrices(table, design)
@@ -97,7 +97,8 @@ def main():
             assert_interval(interval, recorded, f"{name} {coarse} to {fine}")
 
     replay_refined(root / "refined-p2", design)
-    replay_axes(root, design)
+    replay_diagnostic(root, design, "refined-axes", "axis-evidence.json")
+    replay_diagnostic(root, design, "refined-island-box", "mesh-evidence.json")
 
 
 if __name__ == "__main__":

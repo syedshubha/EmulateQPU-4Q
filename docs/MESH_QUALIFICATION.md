@@ -164,3 +164,21 @@ The report compares the two local meshes with each other and with the
 historical medium and globally refined fine meshes. A small change between
 the local sizes tests sensitivity within the chosen box. Convergence also
 depends on the box extent and the retained far-field size.
+[Native island-box comparison](../reproducibility/mesh-ladder/README.md#local-island-box-refinement)
+
+### Adaptive q1 probe
+
+A separate one-step Palace v0.18.0 probe drove the two q1 islands in
+turn and grounded the other terminals. On the original 188,517-cell
+medium mesh, 99.6% of the squared error indicator was inside the island
+box, which contained 42.8% of tetrahedron centroids. The indicator
+concentrates at the chip plane near q1, with 25.6% of its squared norm
+in the substrate. Palace marked 823 tetrahedra for 55% of the indicator
+and added 39,378 tetrahedra after conforming refinement. The indicator
+norm fell from 0.550 to 0.407, and the two terminal self-capacitances
+shifted from 168.92 and 167.71 fF to 158.75 and 158.85 fF.
+
+This probe localizes the estimator for those two excitations. Palace
+v0.20.0 changes the estimator near interfaces between materials, so
+the distribution is specific to the source-pinned v0.18.0 probe.
+[Palace v0.20.0 changes](https://github.com/awslabs/palace/releases/tag/v0.20.0)

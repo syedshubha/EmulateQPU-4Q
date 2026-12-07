@@ -12,3 +12,4 @@ include reproducibility/mesh-ladder/p1-coarse-terminal-C.csv reproducibility/mes
 include reproducibility/mesh-ladder/p2-assembled-coarse-terminal-C.csv reproducibility/mesh-ladder/p2-assembled-medium-terminal-C.csv reproducibility/mesh-ladder/p2-assembled-fine-terminal-C.csv
 recursive-include reproducibility/mesh-ladder/refined-p2 *.csv *.json
 recursive-include reproducibility/mesh-ladder/refined-axes *.csv *.json
+recursive-include reproducibility/mesh-ladder/refined-island-box *.csv *.json

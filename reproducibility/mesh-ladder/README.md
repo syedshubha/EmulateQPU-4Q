@@ -70,3 +70,22 @@ settings and leave the electrostatic mesh unqualified. The reverse-order
 case at the medium bulk setting reached its 600 s wall limit, so the
 four-case interaction estimate remains incomplete.
 [Axis evidence](refined-axes/axis-evidence.json)
+
+## Local island-box refinement
+
+Both local cases completed all fourteen terminals with the same pinned
+Palace v0.18.0 P2 solver. They retain the 0.285 mm far-bulk setting and
+5.8 µm edge setting. The 85 µm box has 220,412 tetrahedra and the 60 µm
+box has 257,174, compared with 471,271 for the globally refined fine case.
+
+| Comparison | Terminal capacitance change | Differential charging energy change | Largest charging energy diagonal change | Fixed-`EJ` q1 shift |
+| --- | ---: | ---: | ---: | ---: |
+| Medium → 85 µm island box | 11.29% | 10.80% | 12.65% | +223.1 MHz |
+| 85 → 60 µm island box | 1.16% | 1.23% | 1.33% | +26.0 MHz |
+| 60 µm island box → globally refined fine | 1.20% | 1.16% | 1.41% | +26.2 MHz |
+
+The two finer comparisons meet the historical 2% limits. They test these
+local settings. A qualification ladder still needs to establish stability
+against further changes in the box extent and far-field mesh.
+The saved-capacitance replay verifies the native tables and recalculates
+the comparisons. [Island-box evidence](refined-island-box/mesh-evidence.json)

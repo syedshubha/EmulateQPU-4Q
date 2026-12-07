@@ -143,8 +143,12 @@ A resonant 24 ns Gaussian q0 pulse on the full 19,683-state chain left
 `4.98e-4` amplitude outside the dressed subspace and `4.15e-8` outside
 the low-energy cache. A 100 ns idle accepted the Krylov correction at both
 tolerances with `atol=1e-12`. With the low-energy cache already built, it
-took 0.96 s at `rtol=1e-10` and 0.084 s at `rtol=1e-8` on the test
+took 1.56 s at `rtol=1e-10` and 0.21 s at `rtol=1e-8` on the test
 machine. These timings include constructing the small residual spaces.
+The idle took 17.5 s at `rtol=1e-10` with an empty cache. The results
+agreed within `8.11e-14` and `1.75e-12` in state norm with a reference
+using dressed eigenphases and a full sparse exponential for all undressed
+amplitudes.
 
 ### Configure the site profile
 
