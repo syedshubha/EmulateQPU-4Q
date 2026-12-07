@@ -89,3 +89,41 @@ local settings. A qualification ladder still needs to establish stability
 against further changes in the box extent and far-field mesh.
 The saved-capacitance replay verifies the native tables and recalculates
 the comparisons. [Island-box evidence](refined-island-box/mesh-evidence.json)
+
+## Three-level extrapolation
+
+The extended studies vary the island-box and conductor-edge targets on
+separate paths. They reuse the completed Palace v0.18.0 P2 runs and hold the
+junction energies and idle biases fixed. The reported limits use
+$y(h)=y_0+A h^p$ with the actual mesh-size ratios. A limit is reported only
+when the three values support a positive order and a monotone trend.
+[Workstation commands](../../docs/MESH_QUALIFICATION.md#three-level-extrapolation)
+
+The 42 µm island-box mesh has 357,247 tetrahedra and completed all fourteen
+terminals in 7.4 minutes. The 60→42 µm step changed terminal capacitance by
+1.00% and differential charging energy by 1.05% in relative Frobenius norm.
+The largest charging-energy diagonal change was 1.14%. `q1` moved up by
+23.3 MHz to 4.634 GHz. Its fitted order is 0.38, which gives a conditional
+estimate of another +159 MHz from the 42 µm mesh. Five of the six
+nearest-neighbor charging terms reversed direction over the three levels.
+The three-level circuit model also gives nonmonotonic `q1–q2` static ZZ.
+Its `q2–q3` static ZZ decreases by 8.35 kHz on the last step, larger than
+the preceding 6.51 kHz decrease, which rules out a positive-order fit.
+[Island-box extrapolation](refined-extrapolation/island-box-evidence.json)
+
+At the fixed 0.23 mm bulk target, a 3.0 µm edge target produced 1,284,547
+tetrahedra and exceeded the 800,000-cell cap. The 3.8 µm target produced
+678,129 tetrahedra and completed all fourteen terminals in 10.6 minutes.
+The 4.2→3.8 µm step changed terminal capacitance by 0.85% and differential
+charging energy by 0.91%, with a largest diagonal change of 1.42%. `q1`
+rose by another 24.3 MHz to 4.661 GHz. The 56.8 and 24.3 MHz increments,
+at the two unequal refinement ratios, rule out a positive order for
+`q1`. All six nearest-neighbor charging terms reversed direction. The
+adjacent-pair ZZ samples either reversed direction or failed the
+positive-order condition, with a last-step change of −16.7 kHz for
+`q2–q3`. [Edge extrapolation](refined-extrapolation/edge-evidence.json)
+
+Both final intervals pass the 2% screen. The slow and nonmonotonic
+changes leave the electrostatic mesh unqualified. Replay verifies the
+native capacitance table hashes and recomputes the interval changes and
+extrapolations for both axes.

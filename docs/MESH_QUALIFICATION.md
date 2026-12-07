@@ -77,6 +77,9 @@ successive mesh intervals with the same registered limits.
 
 The report also retains each matrix, the diagonal changes by mode, and signed off-diagonal $E_C/h$ changes in MHz for consecutive qubit–coupler pairs. Each interval includes `fixed_EJ_local_f01`, the isolated cosine-transmon transition computed at the design's junction energy on both meshes. This reports sensitivity to the charging energy alone. A failed or incomplete study writes `mesh-report.json` and exits with status `2`. Only a completed preregistered P2 study with verified source binding and both intervals below every limit sets `electrostatic_mesh_qualified` to `true`. Underlying modes, electromagnetic response, and measurements have separate acceptance criteria. [Electrodynamic workflow](FULLWAVE.md)
 
+The 2% screen measures changes between sampled meshes. Estimating the error
+remaining on the finest mesh requires additional convergence evidence.
+
 ## Local diagnostic result for the original layout
 
 Gmsh 4.15.2 generated all three levels on an Apple M1. Palace v0.15.0 (`b676277`), at P1 with two MPI ranks, completed all fourteen terminal solves at each level. Palace added 30 tetrahedra to the coarse mesh during geometric preprocessing and reported zero solution-adaptive iterations on all levels. The diagnostic result was `DIAGNOSTIC_NOT_CONVERGED`.
@@ -165,6 +168,47 @@ historical medium and globally refined fine meshes. A small change between
 the local sizes tests sensitivity within the chosen box. Convergence also
 depends on the box extent and the retained far-field size.
 [Native island-box comparison](../reproducibility/mesh-ladder/README.md#local-island-box-refinement)
+
+### Three-level extrapolation
+
+Extend each registered axis study with one finer mesh. The island-box ladder
+uses 85, 60, and 42 µm targets at fixed edge, far-bulk, and box-extent settings.
+The conductor-edge ladder uses 5.8, 4.2, and 3.8 µm targets at the fixed 0.23 mm
+bulk setting. It reuses `ladder-axis-bulk` and `ladder-refined-fine`.
+Use the same Palace executable and MPI settings as the source runs.
+
+```sh
+python -m emulateqpu.fullwave.mesh_axes extend island-study island-extension
+python -m emulateqpu.fullwave.mesh_axes extend axis-study edge-extension
+python -m emulateqpu.fullwave.mesh_axes run island-extension ladder-island-box-ultrafine \
+  --executable /opt/palace/bin/palace-arch.bin --build-manifest /opt/palace/build.json \
+  --mpi-ranks 2 --launcher mpirun --wall-time-s 1800
+python -m emulateqpu.fullwave.mesh_axes run edge-extension ladder-axis-edge-fine-bulk \
+  --executable /opt/palace/bin/palace-arch.bin --build-manifest /opt/palace/build.json \
+  --mpi-ranks 2 --launcher mpirun --wall-time-s 3600
+python -m emulateqpu.fullwave.mesh_axes analyze island-extension island-extrapolation
+python -m emulateqpu.fullwave.mesh_axes analyze edge-extension edge-extrapolation
+```
+
+After verifying the three solve receipts and increasing tetrahedron counts,
+the analyzer fits $y(h)=y_0+A h^p$ with $p>0$ using the actual size ratios.
+For each fixed-$E_J$ local transition, charging-energy diagonal, and
+nearest-neighbor charging term, the report gives the fitted order, the limit,
+and the signed shift from the finest mesh to the limit. It also fits static
+ZZ between adjacent data qubits from the dressed energy combination
+$E_{11}-E_{10}-E_{01}+E_{00}$ with other data qubits in zero. This calculation
+uses the design's fixed idle junction energies and biases, the extracted
+charging matrix for each mesh, and the full $3^7$ tensor product of three
+local levels per mode. The report records the minimum dressed-state overlap
+with its assigned bare state for each mesh. A fit requires both
+changes to have the same sign and a ratio consistent with a positive order.
+When changes reverse direction or the ratio cannot support a positive order,
+the report records the observed values and the fit status. Three points
+determine the three fit parameters, so the extrapolation estimates the
+remaining sensitivity along the chosen axis without validating the power-law
+model or certifying mesh convergence. Sensitivity to the box extent, far-field
+resolution, and combinations of refinement settings remains separate.
+[Palace results and saved-table replay](../reproducibility/mesh-ladder/README.md#three-level-extrapolation)
 
 ### Adaptive q1 probe
 

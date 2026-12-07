@@ -14,6 +14,31 @@ from emulateqpu.fullwave import design, mesh_axes, mesh_study
 from emulateqpu.io import atomic_json, file_hash, read_json
 
 
+class ExtrapolationFitTests(unittest.TestCase):
+    def test_recovers_order_and_signed_remaining_shift_with_unequal_ratios(self):
+        targets = (.0058, .0042, .0038)
+        samples = [4.8 - 250 * target ** 1.7 for target in targets]
+        fit = mesh_axes._power_law_fit(targets, samples)
+        self.assertEqual(fit["status"], "FIT")
+        self.assertAlmostEqual(fit["order"], 1.7)
+        self.assertAlmostEqual(fit["limit"], 4.8)
+        self.assertAlmostEqual(fit["fine_to_limit"], 4.8 - samples[-1])
+        self.assertAlmostEqual(fit["fine_to_limit_relative"], (4.8 - samples[-1]) / samples[-1])
+
+    def test_distinguishes_unchanged_oscillatory_and_uncontracted_observations(self):
+        targets = (.085, .060, .042)
+        unchanged = mesh_axes._power_law_fit(targets, [4.0, 4.0, 4.0])
+        self.assertEqual(unchanged["status"], "UNCHANGED")
+        self.assertIsNone(unchanged["order"])
+        self.assertEqual(unchanged["fine_to_limit"], 0.0)
+        for samples, status in (([4.0, 4.1, 4.08], "NONMONOTONIC"),
+                                ([4.0, 4.1, 4.3], "NO_POSITIVE_ORDER")):
+            with self.subTest(samples=samples):
+                fit = mesh_axes._power_law_fit(targets, samples)
+                self.assertEqual(fit["status"], status)
+                self.assertIsNone(fit["limit"])
+
+
 @unittest.skipUnless(importlib.util.find_spec("shapely"), "Physical profile required")
 class MeshStudyTests(unittest.TestCase):
     def setUp(self):
@@ -219,6 +244,67 @@ class MeshStudyTests(unittest.TestCase):
         local = report["comparisons"]["island_box_refinement"]
         self.assertTrue(local["passed"])
         self.assertAlmostEqual(local["metrics"]["terminal_C_relative_frobenius"], .01/.88)
+
+    def test_extrapolation_reuses_source_bound_runs_and_holds_other_settings_fixed(self):
+        def mesh(record, sheets, path, level):
+            groups, materials, count = self._mesh(record, sheets, path, level)
+            return groups, materials, 5500 if level == mesh_axes.BULK else count
+
+        def run(root, level, runner, scale):
+            with (patch.object(mesh_study, "plan_palace", return_value=self._launch_plan(root / level)),
+                  patch.object(mesh_study, "launch_palace",
+                               side_effect=lambda *_: self._write_launch(level, root=root, scale=scale))):
+                runner(root, level, executable=self.binary)
+
+        with patch.object(design, "_mesh_design", side_effect=mesh):
+            mesh_study.prepare_study(self.study, legacy=True, ladder="refined", full_assembly=True)
+        run(self.study, mesh_axes.FINE, mesh_study.run_level, 1.006)
+
+        configurations = (("axes", (5.8, 4.2, 3.8), (1.03, 1.006, 1.003)),
+                          ("island_box", (85, 60, 42), (1.03, 1.013, 1.006)))
+        for diagnostic, targets_um, scales in configurations:
+            with self.subTest(diagnostic=diagnostic):
+                axis_root, extension = self.root / diagnostic, self.root / f"{diagnostic}-extended"
+                is_box = diagnostic == "island_box"
+                first, second, third = mesh_axes.EXTRAPOLATION_LEVELS[diagnostic]
+                with patch.object(design, "_mesh_design", side_effect=mesh):
+                    mesh_axes.prepare_axes(self.study, axis_root, island_box=is_box)
+                    plan = mesh_axes.extend_axes(axis_root, extension)
+                axis_plan_path = axis_root / mesh_axes.PLAN_FILE
+                self.assertEqual(plan["axis_study_sha256"], file_hash(axis_plan_path))
+                first_settings, second_settings, third_settings = (row["mesh_settings"] for row in plan["levels"])
+                axis = "island_box" if is_box else "conductor_edge_mm"
+                common_settings = {key: value for key, value in first_settings.items() if key != axis}
+                self.assertEqual(common_settings, {key: value for key, value in second_settings.items() if key != axis})
+                self.assertEqual(common_settings, {key: value for key, value in third_settings.items() if key != axis})
+                if is_box:
+                    self.assertEqual({key: value for key, value in first_settings[axis].items() if key != "target_mm"},
+                                     {key: value for key, value in third_settings[axis].items() if key != "target_mm"})
+                    run(axis_root, second, mesh_axes.run_axis, scales[1])
+                run(axis_root, first, mesh_axes.run_axis, scales[0])
+                pending = mesh_axes.analyze_axes(extension, self.root / f"{diagnostic}-pending")
+                self.assertEqual(pending["status"], "INCOMPLETE")
+                self.assertIn("coarse_to_medium", pending["comparisons"])
+                self.assertNotIn("extrapolation", pending)
+
+                run(extension, third, mesh_axes.run_axis, scales[2])
+                complete = mesh_axes.analyze_axes(extension, self.root / f"{diagnostic}-complete")
+                self.assertEqual(complete["status"], "COMPLETE")
+                self.assertFalse(complete["electrostatic_mesh_qualified"])
+                extrapolation = complete["extrapolation"]
+                self.assertEqual(extrapolation["levels"], [first, second, third])
+                np.testing.assert_allclose(np.asarray(extrapolation["targets_mm"]) * 1000, targets_um)
+                q1_fit = extrapolation["fixed_EJ_local_f01_GHz"]["q1"]
+                self.assertEqual(q1_fit["status"], "FIT")
+                self.assertGreater(q1_fit["fine_to_limit"], 0.0)
+                coupling_fits = extrapolation["differential_EC_nearest_neighbors_MHz"]
+                self.assertEqual(len(coupling_fits), 6)
+                self.assertEqual(coupling_fits[0]["modes"], ["q0", "c01"])
+                zz = extrapolation["fixed_idle_static_ZZ_MHz"]
+                self.assertEqual(list(zz), ["q0-q1", "q1-q2", "q2-q3"])
+                self.assertEqual(len(zz["q0-q1"]["samples"]), 3)
+                self.assertEqual(extrapolation["static_ZZ_model"]["tensor_dimension"], 3**7)
+                self.assertEqual(plan["axis_study_sha256"], file_hash(axis_plan_path))
 
     def test_shared_ladder_cli_preserves_one_design_across_levels(self):
         frequencies = [6.40, 6.62, 6.84, 7.08]

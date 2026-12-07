@@ -69,3 +69,8 @@ __pycache__/
 !/reproducibility/mesh-ladder/refined-island-box/mesh-evidence.json
 !/reproducibility/mesh-ladder/refined-island-box/ladder-island-box-terminal-C.csv
 !/reproducibility/mesh-ladder/refined-island-box/ladder-island-box-fine-terminal-C.csv
+!/reproducibility/mesh-ladder/refined-extrapolation/
+!/reproducibility/mesh-ladder/refined-extrapolation/island-box-evidence.json
+!/reproducibility/mesh-ladder/refined-extrapolation/edge-evidence.json
+!/reproducibility/mesh-ladder/refined-extrapolation/ladder-island-box-ultrafine-terminal-C.csv
+!/reproducibility/mesh-ladder/refined-extrapolation/ladder-axis-edge-fine-bulk-terminal-C.csv

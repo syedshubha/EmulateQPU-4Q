@@ -5,9 +5,14 @@ from pathlib import Path
 import numpy as np
 
 from emulateqpu.fullwave.design import four_qubit_design
-from emulateqpu.fullwave.mesh_axes import BULK, EDGE, FINE, MEDIUM
+from emulateqpu.fullwave.mesh_axes import BOX, BOX_FINE, BULK, EDGE, FINE, MEDIUM, extrapolate_axis
 from emulateqpu.fullwave.mesh_study import _interval, _local_frequency_changes, _matrices
 from emulateqpu.io import digest, file_hash, read_json
+
+HISTORICAL_AXIS_TABLES = {
+    MEDIUM: "refined-p2", FINE: "refined-p2", BULK: "refined-axes", EDGE: "refined-axes",
+    BOX: "refined-island-box", BOX_FINE: "refined-island-box",
+}
 
 
 def replay_refined(root, design):
@@ -48,7 +53,7 @@ def replay_diagnostic(root, design, folder, filename):
     for name, run in saved["runs"].items():
         if run["status"] != "COMPLETE":
             continue
-        table_folder = "refined-p2" if name in (MEDIUM, FINE) else folder
+        table_folder = HISTORICAL_AXIS_TABLES.get(name, folder)
         table = root / table_folder / f"{name}-terminal-C.csv"
         if file_hash(table) != run["raw_sha256"]["terminal-C.csv"]:
             raise ValueError(f"Saved capacitance SHA-256 mismatch for {table.name}")
@@ -64,6 +69,24 @@ def replay_diagnostic(root, design, folder, filename):
             if not math.isclose(relative, saved["interaction_relative_frobenius"][key], rel_tol=1e-10, abs_tol=1e-12):
                 raise ValueError(f"Refined mesh axis interaction changed for {key}")
             print(f"refined P2 axis interaction  {key}={relative:.2%}")
+    if "extrapolation" in saved:
+        extrapolated = extrapolate_axis(saved["diagnostic"], saved["runs"], matrices, design)
+        assert_extrapolation(extrapolated, saved["extrapolation"], filename)
+        print(f"refined P2 three-level extrapolation  {filename}")
+
+
+def assert_extrapolation(actual, recorded, location):
+    if isinstance(recorded, dict) and isinstance(actual, dict) and actual.keys() == recorded.keys():
+        for key, value in recorded.items():
+            assert_extrapolation(actual[key], value, f"{location}/{key}")
+    elif isinstance(recorded, list) and isinstance(actual, list) and len(actual) == len(recorded):
+        for index, (value, expected) in enumerate(zip(actual, recorded, strict=True)):
+            assert_extrapolation(value, expected, f"{location}/{index}")
+    elif type(recorded) is float and type(actual) is float:
+        if not math.isclose(actual, recorded, rel_tol=1e-8, abs_tol=1e-10):
+            raise ValueError(f"Mesh extrapolation changed for {location}: {actual} vs {recorded}")
+    elif actual != recorded:
+        raise ValueError(f"Mesh extrapolation changed for {location}: {actual} vs {recorded}")
 
 
 def assert_interval(interval, recorded, label):
@@ -99,6 +122,8 @@ def main():
     replay_refined(root / "refined-p2", design)
     replay_diagnostic(root, design, "refined-axes", "axis-evidence.json")
     replay_diagnostic(root, design, "refined-island-box", "mesh-evidence.json")
+    replay_diagnostic(root, design, "refined-extrapolation", "island-box-evidence.json")
+    replay_diagnostic(root, design, "refined-extrapolation", "edge-evidence.json")
 
 
 if __name__ == "__main__":

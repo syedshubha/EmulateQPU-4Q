@@ -47,22 +47,27 @@ AXIS_MESHES = {
     "ladder-axis-edge": (_FINE_EDGE, _MEDIUM_BULK),
 }
 ISLAND_BOX_MESHES = {"ladder-island-box": .085, "ladder-island-box-fine": .060}
-ALL_LADDER_MESHES = {**LADDER_MESHES, **REFINED_LADDER_MESHES, **AXIS_MESHES,
-                    **dict.fromkeys(ISLAND_BOX_MESHES, (_MEDIUM_EDGE, _MEDIUM_BULK))}
+EDGE_FINE_BULK_MESH = "ladder-axis-edge-fine-bulk"
+ISLAND_BOX_ULTRAFINE_MESH = "ladder-island-box-ultrafine"
+_ISLAND_BOX_TARGETS = {**ISLAND_BOX_MESHES, ISLAND_BOX_ULTRAFINE_MESH: .042}
+_REFINED_MESHES = {**REFINED_LADDER_MESHES, **AXIS_MESHES,
+                   EDGE_FINE_BULK_MESH: (.0038, _FINE_BULK),
+                   **dict.fromkeys(_ISLAND_BOX_TARGETS, (_MEDIUM_EDGE, _MEDIUM_BULK))}
+ALL_LADDER_MESHES = {**LADDER_MESHES, **_REFINED_MESHES}
 LADDER_OUTPUT_DIRECTORY = "electrostatic-raw"
 
 
 def ladder_mesh_settings(refinement, *, legacy=False, n_data=4):
     edge_size, volume_size = ALL_LADDER_MESHES[refinement]
     maximum = 200_000 if legacy else 550_000
-    if refinement in REFINED_LADDER_MESHES or refinement in AXIS_MESHES or refinement in ISLAND_BOX_MESHES:
+    if refinement in _REFINED_MESHES:
         maximum = 800_000 if legacy else 1_800_000
     maximum = math.ceil(maximum*max(1., n_data/4))
     settings = {"conductor_edge_mm": edge_size, "bulk_mm": volume_size,
                 "near_edge_mm": 0.006, "influence_mm": 0.090,
                 "samples_per_curve": 500, "maximum_tetrahedra": maximum}
-    if refinement in ISLAND_BOX_MESHES:
-        settings["island_box"] = {"target_mm": ISLAND_BOX_MESHES[refinement], "xy_padding_mm": .18,
+    if refinement in _ISLAND_BOX_TARGETS:
+        settings["island_box"] = {"target_mm": _ISLAND_BOX_TARGETS[refinement], "xy_padding_mm": .18,
                                   "substrate_depth_mm": .22, "air_height_mm": .18, "transition_mm": .08}
     return settings
 
