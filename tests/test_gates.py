@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
+from threadpoolctl import threadpool_limits
 
 from emulateqpu.contracts import calibration_binding, validate_request
 from emulateqpu._engine import measurement
@@ -12,6 +13,7 @@ from emulateqpu.gate_calibration import calibrate_gate, gate_template_from_cell,
 from emulateqpu.gate_demo import gate_demo_request, low_zz_demo_request
 from emulateqpu.gate_inputs import parse_iqm, parse_qasm
 from emulateqpu.gates import compile_gates, demo_calibrations
+from emulateqpu.planner import plan_request
 
 
 class GateTests(unittest.TestCase):
@@ -130,9 +132,13 @@ class GateTests(unittest.TestCase):
     def test_reduced_zz_baseline_has_a_distinct_binding(self):
         template = low_zz_demo_request()
         self.assertNotEqual(calibration_binding(template), self.library['binding_sha256'])
-        model = build_model(template['device']['cell'], (3,)*7, encoding_method='davidson')
+        dimensions = template['model']['dimensions']
+        self.assertEqual(dimensions, [4]*7)
+        self.assertEqual(plan_request(template)['dimension'], 4**7)
+        with threadpool_limits(limits=1):
+            model = build_model(template['device']['cell'], dimensions)
         zz = static_zz_MHz(model)
-        self.assertLess(max(abs(zz[f'q{k}-q{k+1}']) for k in range(3)), .001)
+        np.testing.assert_allclose([1000*zz[f'q{k}-q{k+1}'] for k in range(3)], [-.662, -.615, -.588], atol=.001)
 
     def test_unsupported_qasm_and_wrong_model(self):
         with self.assertRaisesRegex(ValueError, 'Unsupported OpenQASM'):

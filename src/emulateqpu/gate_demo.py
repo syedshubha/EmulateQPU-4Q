@@ -57,8 +57,11 @@ def low_zz_demo_request():
     request = gate_demo_request()
     request['name'] = 'low-zz-gate-demo'
     request['purpose'] = 'Assumed four-qubit circuit for a reduced idle-ZZ baseline'
+    request['model']['dimensions'] = [4]*len(request['model']['dimensions'])
+    request['resources']['max_output_mb'] = 256
     cell = request['device']['cell']
     cell['name'] = 'assumed_four_qubit_low_idle_zz'
+    cell['assumptions']['scope'] = 'Coherent finite circuit with four levels per mode'
     cell['EJ_idle_GHz'][1::2] = [44.24731013244466, 46.354377611300364, 48.18526839744076]
     direct = [.0006652754171303285, .0006697566527538904, .0006625110090396744]
     ec = cell['EC_matrix_GHz']

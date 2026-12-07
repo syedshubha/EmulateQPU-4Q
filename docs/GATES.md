@@ -159,10 +159,34 @@ uv run --locked emulateqpu gates template --low-zz --output low-zz-template.json
 
 This assumed baseline sets the idle coupler frequencies to 9.15, 9.28 and
 9.41 GHz and retunes the three direct data-to-data charging terms. The fit
-minimizes adjacent idle ZZ in the three-level-per-mode circuit. A sweep of
-the direct couplings at the original idle frequencies left a residual, so
-the separate baseline includes the increased detuning. Its CZ pulses need
-their own calibration.
+used a three-level-per-mode circuit. The template uses the full four-level
+basis of 16,384 states for idle and gate simulations. Its three-level
+results underestimate the residual ZZ. At five levels the three adjacent ZZ
+values change by 0.018–0.024 kHz from the four-level values. A sweep of the
+direct couplings at the original idle frequencies left a residual, so the
+separate baseline includes the increased detuning. Each CZ calibration binds
+to the exact circuit and retained basis used for that pulse.
+
+With five levels, changing the direct q0–q1 charging term by −20% or +20%
+changes that pair's ZZ from −0.686 kHz to −16.310 kHz or −16.609 kHz,
+respectively. The quiet point is a local maximum of signed ZZ near the
+specified term. The nominal residual remains finite.
+
+Idle ZZ convergence only checks the parked circuit. A q0–q1 test pulse with
+a 0.296 \(\Phi_0\) excursion and 115.226 ns duration achieved 99.976% in
+the isolated three-mode model at four levels per mode. Raising the local
+dimensions to (6, 8, 6) gave 57.22% on the same waveform. During this
+excursion the coupler softens enough that its eigenstates spread into higher
+levels of its idle basis. Check the active coupler's truncation separately
+when fitting a CZ.
+
+On the same three modes, reducing the excursion to 0.284 \(\Phi_0\) gave a
+142.974474 ns CZ candidate. With levels ordered q0, c01 and q1, the modeled
+fidelity was 99.98921% at (5, 12, 5) and 99.98921% at (6, 14, 6), with mean
+leakage of \(1.08\times10^{-4}\). The conditional phase changed by
+\(1.20\times10^{-4}\) rad between those truncations. These are isolated-pair
+results. The full-chain gate also requires characterization across the two
+spectator qubits.
 
 | Retained local levels | q0–q1 ZZ (kHz) | q1–q2 ZZ (kHz) | q2–q3 ZZ (kHz) |
 | --- | ---: | ---: | ---: |
