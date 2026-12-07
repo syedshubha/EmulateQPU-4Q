@@ -138,3 +138,29 @@ axis at both settings of the other axis, and reports the matrix interaction
 sensitivity to the two size settings over this interval. It can establish
 whether either setting dominates that comparison. Mesh qualification still
 requires a subsequent passing ladder.
+
+## Refine the volume around the islands
+
+`mesh_axes prepare --island-box` adds two local volume-refinement cases.
+Both retain the medium mesh's 5.8 µm edge target and 0.285 mm far-bulk
+target. They combine the existing edge-size field with a Gmsh box around
+the island footprints. The box extends 180 µm beyond the outer footprints
+in the chip plane, 220 µm into the substrate, and 180 µm into the enclosure
+above the chip. Its transition to the far-bulk size spans 80 µm. The two
+island-box size limits are 85 and 60 µm.
+[Gmsh mesh size fields](https://gmsh.info/doc/texinfo/gmsh.html#Mesh-size-fields)
+
+```sh
+python -m emulateqpu.fullwave.mesh_axes prepare refined-legacy/study island-study --island-box
+for level in ladder-island-box ladder-island-box-fine; do
+  python -m emulateqpu.fullwave.mesh_axes run island-study "$level" \
+    --executable /opt/palace/bin/palace-arch.bin --build-manifest /opt/palace/build.json \
+    --mpi-ranks 2 --launcher mpirun --wall-time-s 1200
+done
+python -m emulateqpu.fullwave.mesh_axes analyze island-study island-report
+```
+
+The report compares the two local meshes with each other and with the
+historical medium and globally refined fine meshes. A small change between
+the local sizes tests sensitivity within the chosen box. Convergence also
+depends on the box extent and the retained far-field size.

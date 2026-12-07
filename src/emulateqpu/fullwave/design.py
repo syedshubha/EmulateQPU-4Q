@@ -46,19 +46,25 @@ AXIS_MESHES = {
     "ladder-axis-bulk": (_MEDIUM_EDGE, _FINE_BULK),
     "ladder-axis-edge": (_FINE_EDGE, _MEDIUM_BULK),
 }
-ALL_LADDER_MESHES = {**LADDER_MESHES, **REFINED_LADDER_MESHES, **AXIS_MESHES}
+ISLAND_BOX_MESHES = {"ladder-island-box": .085, "ladder-island-box-fine": .060}
+ALL_LADDER_MESHES = {**LADDER_MESHES, **REFINED_LADDER_MESHES, **AXIS_MESHES,
+                    **dict.fromkeys(ISLAND_BOX_MESHES, (_MEDIUM_EDGE, _MEDIUM_BULK))}
 LADDER_OUTPUT_DIRECTORY = "electrostatic-raw"
 
 
 def ladder_mesh_settings(refinement, *, legacy=False, n_data=4):
     edge_size, volume_size = ALL_LADDER_MESHES[refinement]
     maximum = 200_000 if legacy else 550_000
-    if refinement in REFINED_LADDER_MESHES or refinement in AXIS_MESHES:
+    if refinement in REFINED_LADDER_MESHES or refinement in AXIS_MESHES or refinement in ISLAND_BOX_MESHES:
         maximum = 800_000 if legacy else 1_800_000
     maximum = math.ceil(maximum*max(1., n_data/4))
-    return {"conductor_edge_mm": edge_size, "bulk_mm": volume_size,
-            "near_edge_mm": 0.006, "influence_mm": 0.090,
-            "samples_per_curve": 500, "maximum_tetrahedra": maximum}
+    settings = {"conductor_edge_mm": edge_size, "bulk_mm": volume_size,
+                "near_edge_mm": 0.006, "influence_mm": 0.090,
+                "samples_per_curve": 500, "maximum_tetrahedra": maximum}
+    if refinement in ISLAND_BOX_MESHES:
+        settings["island_box"] = {"target_mm": ISLAND_BOX_MESHES[refinement], "xy_padding_mm": .18,
+                                  "substrate_depth_mm": .22, "air_height_mm": .18, "transition_mm": .08}
+    return settings
 
 
 def _chain_sheets(bounds, n_data, *, drive_gap_um=None):
@@ -359,6 +365,7 @@ def _mesh_design(design, sheets, path, refinement):
 
     legacy = design["schema"] == LEGACY_DESIGN_SCHEMA
     n_data = design.get("data_qubit_count", 4)
+    settings = {}
     if refinement in ALL_LADDER_MESHES:
         settings = ladder_mesh_settings(refinement, legacy=legacy, n_data=n_data)
         edge_size, volume_size = settings["conductor_edge_mm"], settings["bulk_mm"]
@@ -443,7 +450,24 @@ def _mesh_design(design, sheets, path, refinement):
         for key, value in {"InField": 1, "SizeMin": edge_size, "SizeMax": volume_size,
                            "DistMin": near_edge, "DistMax": influence}.items():
             fields.setNumber(2, key, value)
-        fields.setAsBackgroundMesh(2)
+        background = 2
+        if box := settings.get("island_box"):
+            bounds = [sheets[name].bounds for name in design["island_order"]]
+            padding = box["xy_padding_mm"]
+            fields.add("Box", 3)
+            for key, value in {
+                "VIn": box["target_mm"], "VOut": volume_size, "Thickness": box["transition_mm"],
+                "XMin": max(x0, min(row[0] for row in bounds)-padding),
+                "XMax": min(x1, max(row[2] for row in bounds)+padding),
+                "YMin": max(y0, min(row[1] for row in bounds)-padding),
+                "YMax": min(y1, max(row[3] for row in bounds)+padding),
+                "ZMin": max(z0, -box["substrate_depth_mm"]), "ZMax": min(z1, box["air_height_mm"]),
+            }.items():
+                fields.setNumber(3, key, value)
+            fields.add("Min", 4)
+            fields.setNumbers(4, "FieldsList", [2, 3])
+            background = 4
+        fields.setAsBackgroundMesh(background)
         gmsh.option.setNumber("Mesh.MeshSizeMin", edge_size)
         gmsh.option.setNumber("Mesh.MeshSizeMax", volume_size)
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)

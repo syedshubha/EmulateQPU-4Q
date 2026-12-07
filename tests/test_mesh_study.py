@@ -190,6 +190,36 @@ class MeshStudyTests(unittest.TestCase):
         self.assertAlmostEqual(comparisons["edge_at_medium_bulk"]["metrics"]["terminal_C_relative_frobenius"], .04/.96)
         self.assertAlmostEqual(report["interaction_relative_frobenius"]["terminal_C"], .02/.85)
 
+    def test_island_box_keeps_far_bulk_and_edge_targets_fixed(self):
+        axis_root = self.root / "boxes"
+        with patch.object(design, "_mesh_design", side_effect=self._mesh):
+            source = mesh_study.prepare_study(self.study, legacy=True, ladder="refined", full_assembly=True)
+            plan = mesh_axes.prepare_axes(self.study, axis_root, island_box=True)
+        medium = next(row for row in source["levels"] if row["level"] == mesh_axes.MEDIUM)
+        self.assertEqual(plan["diagnostic"], "island_box")
+        for row, target in zip(plan["levels"], (.085, .060), strict=True):
+            fixed = {key: value for key, value in row["mesh_settings"].items() if key != "island_box"}
+            self.assertEqual(fixed, medium["mesh_settings"])
+            self.assertEqual(row["mesh_settings"]["island_box"]["target_mm"], target)
+            self.assertEqual(row["config_sha256"], medium["config_sha256"])
+
+        for level, scale in ((mesh_axes.MEDIUM, 1.), (mesh_axes.FINE, .85),
+                             (mesh_axes.BOX, .89), (mesh_axes.BOX_FINE, .88)):
+            is_box = level in design.ISLAND_BOX_MESHES
+            root = axis_root if is_box else self.study
+            runner = mesh_axes.run_axis if is_box else mesh_study.run_level
+            with (patch.object(mesh_study, "plan_palace", return_value=self._launch_plan(root / level)),
+                  patch.object(mesh_study, "launch_palace",
+                               side_effect=lambda *_: self._write_launch(level, root=root, scale=scale))):
+                runner(root, level, executable=self.binary)
+        report = mesh_axes.analyze_axes(axis_root, self.root / "box-report")
+        self.assertEqual(report["status"], "COMPLETE")
+        self.assertFalse(report["electrostatic_mesh_qualified"])
+        self.assertNotIn("interaction_relative_frobenius", report)
+        local = report["comparisons"]["island_box_refinement"]
+        self.assertTrue(local["passed"])
+        self.assertAlmostEqual(local["metrics"]["terminal_C_relative_frobenius"], .01/.88)
+
     def test_shared_ladder_cli_preserves_one_design_across_levels(self):
         frequencies = [6.40, 6.62, 6.84, 7.08]
         shared_design, _ = design.four_qubit_design(readout_topology="shared", drive_gap_um=40,

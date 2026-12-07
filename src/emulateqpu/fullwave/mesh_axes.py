@@ -1,4 +1,4 @@
-"""Diagnose edge and bulk sensitivity of the refined legacy mesh ladder."""
+"""Diagnose edge, bulk and local volume sensitivity of the refined legacy meshes."""
 from __future__ import annotations
 
 import argparse
@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from ..io import atomic_json, file_hash, read_json
-from .design import AXIS_MESHES, LEGACY_DESIGN_SCHEMA, prepare_design
+from .design import AXIS_MESHES, ISLAND_BOX_MESHES, LEGACY_DESIGN_SCHEMA, prepare_design
 from .mesh_study import (_case_binding, _file, _interval, _local_frequency_changes,
                          _native_run, _run_bound_case, _study)
 
@@ -18,6 +18,8 @@ PLAN_SCHEMA = "emulateqpu.fullwave.mesh-axes-plan.v1"
 REPORT_SCHEMA = "emulateqpu.fullwave.mesh-axes-report.v1"
 MEDIUM, FINE = "ladder-refined-medium", "ladder-refined-fine"
 BULK, EDGE = AXIS_MESHES
+BOX, BOX_FINE = ISLAND_BOX_MESHES
+DIAGNOSTIC_CASES = {"axes": tuple(AXIS_MESHES), "island_box": tuple(ISLAND_BOX_MESHES)}
 
 
 def _reference(source):
@@ -29,10 +31,10 @@ def _reference(source):
     return study, study_sha, design
 
 
-def _bindings(root, study):
+def _bindings(root, study, diagnostic):
     references = [row for row in study["levels"] if row["level"] in (MEDIUM, FINE)]
     levels = []
-    for name in AXIS_MESHES:
+    for name in DIAGNOSTIC_CASES[diagnostic]:
         design_sha, _, row = _case_binding(root / name, name, 2, study.get("full_assembly", False))
         if (design_sha != study["design_sha256"]
                 or any(row["config_sha256"] != ref["config_sha256"] for ref in references)):
@@ -43,15 +45,18 @@ def _bindings(root, study):
     return levels
 
 
-def prepare_axes(reference, output):
+def prepare_axes(reference, output, *, island_box=False):
     source, root = Path(reference).resolve(), Path(output).resolve()
     study, study_sha, _ = _reference(source)
     root.mkdir(parents=True, exist_ok=False)
-    for name in AXIS_MESHES:
+    diagnostic = "island_box" if island_box else "axes"
+    for name in DIAGNOSTIC_CASES[diagnostic]:
         prepare_design(root / name, refinement=name, legacy=True,
                        electrostatic_full_assembly=study.get("full_assembly", False))
     plan = {"schema": PLAN_SCHEMA, "reference_study": str(source), "reference_study_sha256": study_sha,
-            "design_sha256": study["design_sha256"], "levels": _bindings(root, study)}
+            "design_sha256": study["design_sha256"], "levels": _bindings(root, study, diagnostic)}
+    if island_box:
+        plan["diagnostic"] = diagnostic
     atomic_json(root / PLAN_FILE, plan)
     return plan
 
@@ -62,7 +67,8 @@ def _axes(root):
     source = Path(plan["reference_study"])
     study, study_sha, design = _reference(source)
     if (plan["schema"] != PLAN_SCHEMA or plan["reference_study_sha256"] != study_sha
-            or plan["design_sha256"] != study["design_sha256"] or plan["levels"] != _bindings(root, study)):
+            or plan["design_sha256"] != study["design_sha256"]
+            or plan["levels"] != _bindings(root, study, plan.get("diagnostic", "axes"))):
         raise ValueError("Axis or reference inputs changed since registration")
     return plan, file_hash(path), source, study, design
 
@@ -98,13 +104,18 @@ def analyze_axes(root, output):
                 matrices[name] = measured
     same_solver = len({json.dumps(row["run_identity"], sort_keys=True)
                        for row in runs.values() if row["level"] in matrices}) == 1
+    island_box = plan.get("diagnostic") == "island_box"
     comparisons = {}
     if same_solver:
-        for name, (start, end) in {
+        pairs = {
             "bulk_at_medium_edge": (MEDIUM, BULK), "edge_at_medium_bulk": (MEDIUM, EDGE),
             "edge_at_fine_bulk": (BULK, FINE), "bulk_at_fine_edge": (EDGE, FINE),
             "joint_refinement": (MEDIUM, FINE),
-        }.items():
+        }
+        if island_box:
+            pairs = {"medium_to_island_box": (MEDIUM, BOX), "island_box_refinement": (BOX, BOX_FINE),
+                     "uniform_refinement": (MEDIUM, FINE), "local_vs_uniform_fine": (BOX_FINE, FINE)}
+        for name, (start, end) in pairs.items():
             if start in matrices and end in matrices:
                 a, b = matrices[start], matrices[end]
                 comparisons[name] = {"start": start, "end": end, **_interval(a, b, design["mode_order"]),
@@ -114,7 +125,9 @@ def analyze_axes(root, output):
     report = {"schema": REPORT_SCHEMA, "status": status, "plan_sha256": plan_sha,
               "reference_study_sha256": plan["reference_study_sha256"], "design_sha256": plan["design_sha256"],
               "electrostatic_mesh_qualified": False, "runs": runs, "comparisons": comparisons}
-    if complete:
+    if island_box:
+        report["diagnostic"] = "island_box"
+    elif complete:
         medium, bulk, edge, fine = (matrices[name] for name in (MEDIUM, BULK, EDGE, FINE))
         delta = [f - b - e + m for m, b, e, f in zip(medium, bulk, edge, fine, strict=True)]
         report["interaction_relative_frobenius"] = {
@@ -131,9 +144,10 @@ def main(argv=None):
     prepare = commands.add_parser("prepare")
     prepare.add_argument("reference", type=Path)
     prepare.add_argument("output", type=Path)
+    prepare.add_argument("--island-box", action="store_true", help="Refine the volume around the islands at fixed edge and bulk targets")
     run = commands.add_parser("run")
     run.add_argument("root", type=Path)
-    run.add_argument("level", choices=tuple(AXIS_MESHES))
+    run.add_argument("level", choices=(*AXIS_MESHES, *ISLAND_BOX_MESHES))
     run.add_argument("--executable", required=True)
     run.add_argument("--mpi-ranks", type=int, default=1)
     run.add_argument("--launcher", choices=("mpirun", "mpiexec", "srun"))
