@@ -256,6 +256,13 @@ signed transfer matrix. The simulator admits delivered values on
 pulse when it should follow a particular qubit's virtual-Z frame. A physical
 line without that field uses the laboratory carrier phase.
 
+A local Palace v0.18.0 P2 smoke run solved all 23 terminals of the shared
+bare-die layout on 86,480 tetrahedra after preprocessing. The reduced
+`drive_q0` column was −0.0526123 on q0, −0.000881662 on c01 and
+−0.0000129983 on q1. A 2 ns cosine pulse at the extracted q0 transition
+matched the explicit signed expansion across all seven modes within
+`2.22e-16` in state amplitude. This single mesh checks the native data path.
+
 Pass `--readout-modes` with the field-identified resonator mode IDs keyed by
 readout qubit. The instrument uses the quartic cross-Kerr coefficients for
 state-dependent shifts and the eigenmode port losses for linewidths and shared
