@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from emulateqpu.fullwave import design, mesh_study
+from emulateqpu.fullwave import design, mesh_axes, mesh_study
 from emulateqpu.io import atomic_json, file_hash, read_json
 
 
@@ -45,8 +45,9 @@ class MeshStudyTests(unittest.TestCase):
                 "supplied_build_manifest": {"executable_sha256": executable_hash, "source_commit": design.PALACE_COMMIT}
                 if tag == design.PALACE_TAG else {}}
 
-    def _write_launch(self, level, *, scale=1., tag=design.PALACE_TAG, ranks=2, log="", solved_delta=0, adapt=0):
-        case = self.study / level
+    def _write_launch(self, level, *, root=None, scale=1., tag=design.PALACE_TAG, ranks=2, log="", solved_delta=0,
+                      adapt=0):
+        case = (root or self.study) / level
         raw = case / design.LADDER_OUTPUT_DIRECTORY
         raw.mkdir()
         plan = self._launch_plan(case, tag=tag, ranks=ranks)
@@ -162,6 +163,32 @@ class MeshStudyTests(unittest.TestCase):
         self.assertEqual([(interval["coarse"], interval["fine"]) for interval in report["intervals"]],
                          list(zip(names, names[1:])))
         self.assertFalse(report["electrostatic_mesh_qualified"])
+
+    def test_axis_diagnostic_reuses_reference_runs_and_reports_interaction(self):
+        axis_root = self.root / "axis"
+        with patch.object(design, "_mesh_design", side_effect=self._mesh):
+            mesh_study.prepare_study(self.study, legacy=True, ladder="refined", full_assembly=True)
+            plan = mesh_axes.prepare_axes(self.study, axis_root)
+        bulk, edge = (row["mesh_settings"] for row in plan["levels"])
+        self.assertEqual((bulk["conductor_edge_mm"], bulk["bulk_mm"]), (.0058, .23))
+        self.assertEqual((edge["conductor_edge_mm"], edge["bulk_mm"]), (.0042, .285))
+        for level, scale in ((mesh_axes.MEDIUM, 1.), (mesh_axes.FINE, .85)):
+            with (patch.object(mesh_study, "plan_palace", return_value=self._launch_plan(self.study / level)),
+                  patch.object(mesh_study, "launch_palace", side_effect=lambda *_: self._write_launch(level, scale=scale))):
+                mesh_study.run_level(self.study, level, executable=self.binary)
+        self.assertEqual(mesh_axes.analyze_axes(axis_root, self.root / "pending")["status"], "INCOMPLETE")
+        for level, scale in ((mesh_axes.BULK, .91), (mesh_axes.EDGE, .96)):
+            with (patch.object(mesh_study, "plan_palace", return_value=self._launch_plan(axis_root / level)),
+                  patch.object(mesh_study, "launch_palace",
+                               side_effect=lambda *_: self._write_launch(level, root=axis_root, scale=scale))):
+                mesh_axes.run_axis(axis_root, level, executable=self.binary)
+        report = mesh_axes.analyze_axes(axis_root, self.root / "axis-report")
+        self.assertEqual(report["status"], "COMPLETE")
+        self.assertFalse(report["electrostatic_mesh_qualified"])
+        comparisons = report["comparisons"]
+        self.assertAlmostEqual(comparisons["bulk_at_medium_edge"]["metrics"]["terminal_C_relative_frobenius"], .09/.91)
+        self.assertAlmostEqual(comparisons["edge_at_medium_bulk"]["metrics"]["terminal_C_relative_frobenius"], .04/.96)
+        self.assertAlmostEqual(report["interaction_relative_frobenius"]["terminal_C"], .02/.85)
 
     def test_shared_ladder_cli_preserves_one_design_across_levels(self):
         frequencies = [6.40, 6.62, 6.84, 7.08]

@@ -112,3 +112,29 @@ Its fixed-junction-energy transition rose from 4.362 to 4.637 GHz
 (+275 MHz). Both intervals exceeded all three 2% thresholds. The report
 records `NOT_CONVERGED` and `electrostatic_mesh_qualified: false`.
 [Report and terminal-capacitance replay](../reproducibility/mesh-ladder/README.md#pinned-refined-p2-study)
+
+## Separate bulk and edge sensitivity
+
+The legacy medium-to-fine interval changes both the edge target and the
+volume target. The axis diagnostic retains those two endpoint cases and
+generates two additional meshes. One uses a 5.8 µm edge target and 0.23 mm
+bulk target. The other uses a 4.2 µm edge target and 0.285 mm bulk target.
+Gmsh still generates an independent mesh for each pair of settings.
+
+```sh
+python -m emulateqpu.fullwave.mesh_axes prepare refined-legacy/study axis-study
+for axis in bulk edge; do
+  python -m emulateqpu.fullwave.mesh_axes run axis-study "ladder-axis-$axis" \
+    --executable /opt/palace/bin/palace-arch.bin \
+    --build-manifest /opt/palace/build.json --mpi-ranks 2 --launcher mpirun
+done
+python -m emulateqpu.fullwave.mesh_axes analyze axis-study axis-report
+```
+
+The report checks the same geometry, solver settings, build, execution
+receipts, and terminal inventory across all four cases. It measures each
+axis at both settings of the other axis, and reports the matrix interaction
+`C(fine) - C(bulk-only) - C(edge-only) + C(medium)`. The comparison tests
+sensitivity to the two size settings over this interval. It can establish
+whether either setting dominates that comparison. Mesh qualification still
+requires a subsequent passing ladder.

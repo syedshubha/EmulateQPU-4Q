@@ -27,6 +27,27 @@ run in the corresponding case's `driven-xy-slurm` directory. The reducer
 checks the actual sample frequencies and captured execution evidence for
 either launcher.
 
+For a larger sweep, prepare a coarse/fine pair per frequency band and
+keep all four XY lines active as separate excitations in every job. Each
+victim's own-line response must use the same frequency as its cross-drive
+response. At each site, render the pair with the same direct Palace build
+and rank settings. For a case with five frequencies:
+
+```sh
+emulateqpu field plan "$case/driven-xy.json" --profile field-site.json \
+  --input field-inputs.json --require-table port-V.csv=5 --output "$case/drive-plan.json"
+emulateqpu field render "$case/drive-plan.json" --output "$case/driven-xy-slurm"
+emulateqpu field submit "$case/driven-xy-slurm"
+```
+
+The mounted XY reducer accepts the pinned v0.18.0 and receipt-bound
+v0.20.0 releases. Coarse and fine results must use the same release.
+Palace v0.20.0 increases the incident peak voltage on a 50 Ω port from
+about 7.07 V to 10 V and scales the junction phasors accordingly. Dividing
+by the recorded incident voltage preserves the transfer convention.
+The older pinned mesh and EPR workflows retain v0.18.0.
+[Palace v0.20.0 release notes](https://github.com/awslabs/palace/releases/tag/v0.20.0)
+
 ## Read the matrices
 
 At frequency $f$, define the transfer from XY source $j$ to junction branch

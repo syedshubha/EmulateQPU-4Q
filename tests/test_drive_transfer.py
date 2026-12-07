@@ -73,7 +73,7 @@ class NativeDriveTransfer(unittest.TestCase):
             prepare_assembly(source, refinement=revision, readout_topology="shared")
         return source
 
-    def _mock_bound_solve(self, case, factor=1.):
+    def _mock_bound_solve(self, case, factor=1., *, release=None, incident_scale=1., source_bound=True):
         manifest = read_json(case / "field-inputs.json")
         design = read_json(case / "design.json")
         frequencies = manifest["drive_transfer"]["frequencies_GHz"]
@@ -83,7 +83,8 @@ class NativeDriveTransfer(unittest.TestCase):
         native = case / f"{drive.STAGE}-output"
         native.mkdir()
         atomic_json(native / "palace.json", {
-            "GitTag": PALACE_TAG, "Problem": {"MPISize": 2, "MeshElements": manifest["tetrahedra"]},
+            "GitTag": release[0] if release else PALACE_TAG,
+            "Problem": {"MPISize": 2, "MeshElements": manifest["tetrahedra"]},
             "ElapsedTime": {"Counts": {"Adaptation": 0}},
         })
         (native / "stdout.log").write_text("Synthetic successful Palace solve\n", encoding="utf-8")
@@ -93,15 +94,20 @@ class NativeDriveTransfer(unittest.TestCase):
             q_index = next(j for j, record in enumerate(records) if record["mode"] == q)
             transfer[:, q_index, i] = .3 + .2j
         transfer[:, 0, 1] *= factor
-        incident = np.arange(3., 7.)[None, :]*np.ones((len(frequencies), 1))
+        incident = incident_scale*np.arange(3., 7.)[None, :]*np.ones((len(frequencies), 1))
         _native_voltage(native / "port-V.csv", frequencies, sources, junctions, transfer, incident)
         config_sha = manifest["files_sha256"][f"{drive.STAGE}.json"]
-        atomic_json(native / "execution.json", {"status": "COMPLETE", "plan": {"mpi_ranks": 2, "config_sha256": config_sha}})
+        plan = {"mpi_ranks": 2, "config_sha256": config_sha}
+        if release and source_bound:
+            plan.update(supplied_build_manifest={"source_commit": release[1], "executable_sha256": "a"*64},
+                        executable_identity={"executable_sha256": "a"*64})
+        atomic_json(native / "execution.json", {"status": "COMPLETE", "plan": plan})
+        version = {"palace_release": release} if release else {}
         atomic_json(native / "fullwave-execution.json", {
             "schema": reduction.LOCAL_RUN_SCHEMA, "stage": drive.STAGE, "status": "COMPLETE",
             "config_sha256": config_sha, "mesh_sha256": manifest["files_sha256"]["mesh.msh"],
             "execution_sha256": file_hash(native / "execution.json"),
-            "field_sha256": reduction._field_provenance(native, drive.TABLES, solved_mesh=False, synthetic=False),
+            "field_sha256": reduction._field_provenance(native, drive.TABLES, solved_mesh=False, synthetic=False, **version),
             "mesh_preprocessing": reduction._mesh_preprocessing(native, manifest["tetrahedra"]),
         })
         return transfer
@@ -160,6 +166,26 @@ class NativeDriveTransfer(unittest.TestCase):
         atomic_json(case / "field-inputs.json", manifest)
         with self.assertRaisesRegex(ValueError, "frozen port and frequency"):
             reduction.solve_local(case, drive.STAGE, executable="unused")
+
+    @unittest.skipUnless(importlib.util.find_spec("shapely"), "Physical profile required")
+    def test_palace_020_normalization_and_source_binding(self):
+        coarse, fine, unbound = [self.root / name for name in ("coarse", "fine", "unbound")]
+        for name, output in (("coarse", coarse), ("fine", fine), ("fine", unbound)):
+            base = self.root / f"mount-{name}"
+            drive.prepare_drive_case(base if base.exists() else self._base_case(name), output, [5.1])
+        expected = self._mock_bound_solve(coarse)
+        newest = reduction.MOUNTED_XY_PALACE_020
+        self._mock_bound_solve(fine, release=newest, incident_scale=np.sqrt(2.))
+        report = drive.reduce_drive_case(fine, self.root / "new")
+        self.assertEqual(report["provenance"]["palace_release"], "v0.20.0")
+        transfer = report["junction_voltage_per_incident_xy_voltage"]
+        np.testing.assert_allclose(transfer["real"], expected.real)
+        np.testing.assert_allclose(transfer["imag"], expected.imag)
+        with self.assertRaisesRegex(ValueError, "same Palace release"):
+            drive.compare_drive_cases(coarse, fine, self.root / "compare")
+        self._mock_bound_solve(unbound, release=newest, source_bound=False)
+        with self.assertRaisesRegex(ValueError, "pinned Palace build"):
+            drive.reduce_drive_case(unbound, self.root / "unverified")
 
 
 if __name__ == "__main__":

@@ -223,6 +223,27 @@ def _verify_flux_configuration(directory, design, manifest):
         raise ValueError("Frozen magnetostatic inputs differ from the flux transfer geometry")
 
 
+MOUNTED_XY_PALACE_020 = ("v0.20.0", "517fb78665f824d9603a1efd0a5f2f494685f924")
+
+
+def _palace_for_stage(stage, *, local_plan=None, slurm_plan=None):
+    """Select a supported release from the executable's captured source binding."""
+    reference = PALACE_TAG, PALACE_COMMIT
+    if stage != "driven-xy":
+        return reference
+    if slurm_plan is not None:
+        build = read_json(slurm_plan["build"]["path"]) if "build" in slurm_plan else {}
+        executable_hash = slurm_plan.get("binary", {}).get("sha256")
+    else:
+        plan = local_plan or {}
+        build = plan.get("supplied_build_manifest") or {}
+        executable_hash = plan.get("executable_identity", {}).get("executable_sha256")
+    if (build.get("source_commit") == MOUNTED_XY_PALACE_020[1] and executable_hash
+            and build.get("executable_sha256") == executable_hash):
+        return MOUNTED_XY_PALACE_020
+    return reference
+
+
 def _stage_output(case, manifest, stage, *, synthetic=False):
     native = case / f"{stage}-output"
     batch = case / f"{stage}-slurm"
@@ -242,7 +263,8 @@ def _stage_output(case, manifest, stage, *, synthetic=False):
             raise ValueError(f"Incomplete or mismatched Slurm outputs for {stage}")
         stages = Path(result["raw_directory"])
         if stage in ("magnetostatic", "driven-xy"):
-            _field_provenance(stages, STAGE_TABLES[stage], solved_mesh=False, synthetic=False)
+            _field_provenance(stages, STAGE_TABLES[stage], solved_mesh=False, synthetic=False,
+                              palace_release=_palace_for_stage(stage, slurm_plan=plan))
             if "logs_sha256" not in result["execution"]:
                 raise ValueError(f"{stage} Slurm outputs require captured Palace logs")
         if "logs_sha256" in result["execution"]:
@@ -257,8 +279,10 @@ def _stage_output(case, manifest, stage, *, synthetic=False):
             hashes = manifest["files_sha256"]
             execution_path = stages / "execution.json"
             execution = read_json(execution_path)
+            plan = execution.get("plan", {})
             evidence = _field_provenance(stages, STAGE_TABLES[stage], solved_mesh=stage == "eigenmode",
-                                         synthetic=False, expected_mpi_ranks=execution.get("plan", {}).get("mpi_ranks"))
+                                         synthetic=False, expected_mpi_ranks=plan.get("mpi_ranks"),
+                                         palace_release=_palace_for_stage(stage, local_plan=plan))
             if (receipt.get("schema") != LOCAL_RUN_SCHEMA or receipt.get("stage") != stage
                     or receipt.get("config_sha256") != hashes[f"{stage}.json"]
                     or receipt.get("mesh_sha256") != hashes["mesh.msh"]
@@ -320,7 +344,8 @@ def solve_local(case, stage, *, executable, mpi_ranks=1, launcher=None, build_ma
     if file_hash(case / "mesh.msh") != hashes["mesh.msh"]:
         raise ValueError("Palace mesh changed during launch")
     evidence = _field_provenance(output, STAGE_TABLES[stage], solved_mesh=stage == "eigenmode",
-                                 synthetic=False, expected_mpi_ranks=plan["mpi_ranks"])
+                                 synthetic=False, expected_mpi_ranks=plan["mpi_ranks"],
+                                 palace_release=_palace_for_stage(stage, local_plan=plan))
     receipt = {"schema": LOCAL_RUN_SCHEMA, "stage": stage, "status": "COMPLETE",
                "config_sha256": hashes[config.name], "mesh_sha256": hashes["mesh.msh"],
                "execution_sha256": file_hash(output / "execution.json"), "field_sha256": evidence,
@@ -329,9 +354,15 @@ def solve_local(case, stage, *, executable, mpi_ranks=1, launcher=None, build_ma
     return receipt
 
 
-def _field_provenance(directory, files, *, solved_mesh, synthetic, expected_mpi_ranks=None):
+def _palace_release_tags(release):
+    tag, commit = release
+    return {tag, tag.removeprefix("v"), commit, commit[:7]}
+
+
+def _field_provenance(directory, files, *, solved_mesh, synthetic, expected_mpi_ranks=None,
+                      palace_release=(PALACE_TAG, PALACE_COMMIT)):
     version = read_json(directory / "palace.json")
-    expected_tags = {PALACE_TAG, PALACE_TAG.removeprefix("v"), PALACE_COMMIT, PALACE_COMMIT[:7]}
+    expected_tags = _palace_release_tags(palace_release)
     info = version.get("Problem", {})
     if (version.get("GitTag") not in expected_tags or type(info.get("MPISize")) is not int
             or info["MPISize"] < 1 or type(info.get("MeshElements")) is not int or info["MeshElements"] < 1):

@@ -10,7 +10,7 @@ import numpy as np
 
 from ..io import atomic_json, digest, file_hash, read_json
 from .design import ASSEMBLY_DESIGN_SCHEMA, DATA_QUBITS
-from .reduction import STAGE_TABLES, _case, _column, _field_provenance, _stage_output, _table
+from .reduction import STAGE_TABLES, _case, _column, _field_provenance, _palace_for_stage, _stage_output, _table
 
 STAGE = "driven-xy"
 TABLES = STAGE_TABLES[STAGE]
@@ -148,14 +148,9 @@ def _read_verified_case(path):
     if "drive_transfer" not in manifest:
         raise ValueError("Expected a prepared mounted drive case")
     directory = _stage_output(case, manifest, STAGE)
-    files = _field_provenance(directory, TABLES, solved_mesh=False, synthetic=False)
     sources = _xy_ports(design)
     junctions = design["junctions"]
     frequencies = manifest["drive_transfer"]["frequencies_GHz"]
-    transfer, incident = _voltage_matrix(directory, frequencies, [row["port"] for row in sources],
-                                         [row["port"] for row in junctions])
-    if any(file_hash(directory / name) != sha for name, sha in files.items()):
-        raise ValueError("Native port voltage data changed during reduction")
     slurm = case / f"{STAGE}-slurm"
     receipt = slurm / "execution.json" if slurm.exists() else directory / "fullwave-execution.json"
     if receipt.is_symlink():
@@ -165,6 +160,7 @@ def _read_verified_case(path):
     hashes = manifest["files_sha256"]
     if slurm.exists():
         recorded_files = {row["path"]: row["sha256"] for row in recorded["files"]}
+        palace_release = _palace_for_stage(STAGE, slurm_plan=read_json(slurm / "plan.json"))
     else:
         execution = directory / "execution.json"
         native_plan = read_json(execution).get("plan", {})
@@ -172,11 +168,18 @@ def _read_verified_case(path):
                 or recorded["execution_sha256"] != file_hash(execution)):
             raise ValueError("Native drive run plan differs from its frozen configuration")
         recorded_files = recorded["field_sha256"]
+        palace_release = _palace_for_stage(STAGE, local_plan=native_plan)
+    files = _field_provenance(directory, TABLES, solved_mesh=False, synthetic=False, palace_release=palace_release)
+    transfer, incident = _voltage_matrix(directory, frequencies, [row["port"] for row in sources],
+                                         [row["port"] for row in junctions])
+    if any(file_hash(directory / name) != sha for name, sha in files.items()):
+        raise ValueError("Native port voltage data changed during reduction")
     if any(recorded_files.get(name) != sha for name, sha in files.items()) or file_hash(receipt) != receipt_sha:
         raise ValueError("Mounted drive data differ from their captured launch receipt")
     provenance = {"field_inputs_sha256": file_hash(case / "field-inputs.json"),
                   "mesh_sha256": hashes["mesh.msh"],
                   "config_sha256": hashes[f"{STAGE}.json"],
+                  "palace_release": palace_release[0], "palace_source_commit": palace_release[1],
                   "receipt_sha256": receipt_sha, "native_output_sha256": files,
                   "solved_tetrahedra": read_json(directory / "palace.json")["Problem"]["MeshElements"]}
     relative, valid = _relative_matrix(transfer, design)
@@ -219,6 +222,8 @@ def compare_drive_cases(coarse, fine, output):
     a, coarse_tx, coarse_relative, coarse_valid = _read_verified_case(coarse)
     b, fine_tx, fine_relative, fine_valid = _read_verified_case(fine)
     a_prov, b_prov = a["provenance"], b["provenance"]
+    if a_prov["palace_source_commit"] != b_prov["palace_source_commit"]:
+        raise ValueError("Drive comparison requires the same Palace release on both meshes")
     if (a["design_sha256"] != b["design_sha256"] or a_prov["config_sha256"] != b_prov["config_sha256"]
             or a["mesh_refinement"] != "coarse" or b["mesh_refinement"] != "fine"
             or a_prov["mesh_sha256"] == b_prov["mesh_sha256"]

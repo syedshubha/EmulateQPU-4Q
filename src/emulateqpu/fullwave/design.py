@@ -40,14 +40,20 @@ REFINED_LADDER_MESHES = {
     "ladder-refined-medium": (0.0058, 0.285),
     "ladder-refined-fine": (0.0042, 0.23),
 }
-ALL_LADDER_MESHES = {**LADDER_MESHES, **REFINED_LADDER_MESHES}
+_MEDIUM_EDGE, _MEDIUM_BULK = REFINED_LADDER_MESHES["ladder-refined-medium"]
+_FINE_EDGE, _FINE_BULK = REFINED_LADDER_MESHES["ladder-refined-fine"]
+AXIS_MESHES = {
+    "ladder-axis-bulk": (_MEDIUM_EDGE, _FINE_BULK),
+    "ladder-axis-edge": (_FINE_EDGE, _MEDIUM_BULK),
+}
+ALL_LADDER_MESHES = {**LADDER_MESHES, **REFINED_LADDER_MESHES, **AXIS_MESHES}
 LADDER_OUTPUT_DIRECTORY = "electrostatic-raw"
 
 
 def ladder_mesh_settings(refinement, *, legacy=False, n_data=4):
     edge_size, volume_size = ALL_LADDER_MESHES[refinement]
     maximum = 200_000 if legacy else 550_000
-    if refinement in REFINED_LADDER_MESHES:
+    if refinement in REFINED_LADDER_MESHES or refinement in AXIS_MESHES:
         maximum = 800_000 if legacy else 1_800_000
     maximum = math.ceil(maximum*max(1., n_data/4))
     return {"conductor_edge_mm": edge_size, "bulk_mm": volume_size,

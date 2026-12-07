@@ -38,6 +38,27 @@ def _file(path):
     return path
 
 
+def _case_binding(case, level, order, full_assembly):
+    if case.is_symlink():
+        raise ValueError(f"Unsafe mesh level {case}")
+    _, manifest, design = _case(case, level)
+    settings = ladder_mesh_settings(level, legacy=design["schema"] == LEGACY_DESIGN_SCHEMA,
+                                    n_data=design.get("data_qubit_count", 4))
+    count = manifest["tetrahedra"]
+    if (manifest["mesh_settings"] != settings or type(count) is not int
+            or not 0 < count <= settings["maximum_tetrahedra"]):
+        raise ValueError(f"Mesh settings or tetrahedron count differ for {level}")
+    static = _configs(design, manifest["physical_surface_ids"], manifest["material_ids"], 12, [], [])["electrostatic"]
+    _electrostatic_options(static, level, order, full_assembly)
+    if read_json(case / "electrostatic.json") != static:
+        raise ValueError(f"Electrostatic configuration differs from the fixed study template for {level}")
+    binding = {"level": level, "tetrahedra": count, "mesh_settings": settings,
+               "field_inputs_sha256": file_hash(_file(case / "field-inputs.json")),
+               "mesh_sha256": manifest["files_sha256"]["mesh.msh"],
+               "config_sha256": manifest["files_sha256"]["electrostatic.json"]}
+    return manifest["design_sha256"], static, binding
+
+
 def _input_bindings(root, order, full_assembly, ladder):
     if type(order) is not int or order not in (1, 2):
         raise ValueError("Electrostatic order must be 1 or 2")
@@ -45,29 +66,12 @@ def _input_bindings(root, order, full_assembly, ladder):
         raise ValueError(f"Unknown mesh study ladder {ladder!r}")
     common_design, bindings = None, []
     for level in LADDERS[ladder]:
-        case = root / level
-        if case.is_symlink():
-            raise ValueError(f"Unsafe mesh level {case}")
-        _, manifest, design = _case(case, level)
-        settings = ladder_mesh_settings(level, legacy=design["schema"] == LEGACY_DESIGN_SCHEMA,
-                                        n_data=design.get("data_qubit_count", 4))
-        count = manifest["tetrahedra"]
-        if (manifest["mesh_settings"] != settings or type(count) is not int
-                or not 0 < count <= settings["maximum_tetrahedra"]):
-            raise ValueError(f"Mesh settings or tetrahedron count differ for {level}")
-        static = _configs(design, manifest["physical_surface_ids"], manifest["material_ids"], 12, [], [])["electrostatic"]
-        _electrostatic_options(static, level, order, full_assembly)
-        config = read_json(case / "electrostatic.json")
-        if config != static:
-            raise ValueError(f"Electrostatic configuration differs from the fixed study template for {level}")
-        signature = (manifest["design_sha256"], static)
+        design_sha, static, binding = _case_binding(root / level, level, order, full_assembly)
+        signature = (design_sha, static)
         if common_design is not None and common_design != signature:
             raise ValueError("Mesh study requires identical geometry, terminal order and solver settings")
         common_design = signature
-        bindings.append({"level": level, "tetrahedra": count, "mesh_settings": settings,
-                         "field_inputs_sha256": file_hash(_file(case / "field-inputs.json")),
-                         "mesh_sha256": manifest["files_sha256"]["mesh.msh"],
-                         "config_sha256": manifest["files_sha256"]["electrostatic.json"]})
+        bindings.append(binding)
     if (len({row["mesh_sha256"] for row in bindings}) != len(bindings)
             or any(a["tetrahedra"] >= b["tetrahedra"] for a, b in zip(bindings, bindings[1:]))):
         raise ValueError("Mesh ladder requires distinct meshes with strictly increasing tetrahedron counts")
@@ -150,7 +154,15 @@ def run_level(root, level_name, *, executable, mpi_ranks=1, launcher=None, build
     level = next((row for row in study["levels"] if row["level"] == level_name), None)
     if level is None:
         raise ValueError(f"Unknown mesh level {level_name!r}")
-    case = root / level_name
+    return _run_bound_case(root / level_name, level, study_sha, verify_inputs=lambda: _study(root)[1],
+                           qualification_inputs=not study["posthoc_setup"] and study["electrostatic_order"] == 2,
+                           executable=executable, mpi_ranks=mpi_ranks, launcher=launcher,
+                           build_manifest=build_manifest, memory_mb=memory_mb, wall_time_s=wall_time_s,
+                           diagnostic=diagnostic)
+
+
+def _run_bound_case(case, level, study_sha, *, verify_inputs, qualification_inputs, executable, mpi_ranks,
+                    launcher, build_manifest, memory_mb, wall_time_s, diagnostic=False):
     raw = case / LADDER_OUTPUT_DIRECTORY
     if raw.exists():
         raise FileExistsError(raw)
@@ -159,7 +171,7 @@ def run_level(root, level_name, *, executable, mpi_ranks=1, launcher=None, build
                        memory_mb=memory_mb, wall_time_s=wall_time_s)
     if plan["config_sha256"] != level["config_sha256"] or file_hash(case / "mesh.msh") != level["mesh_sha256"]:
         raise ValueError("Mesh inputs changed before Palace launch")
-    if not diagnostic and (study["posthoc_setup"] or study["electrostatic_order"] != 2 or not _source_pinned(plan)):
+    if not diagnostic and (not qualification_inputs or not _source_pinned(plan)):
         raise ValueError("Qualification requires preregistered P2 inputs and the direct source-pinned Palace build")
     receipt = case / "mesh-study-run"
     receipt.mkdir()
@@ -167,7 +179,7 @@ def run_level(root, level_name, *, executable, mpi_ranks=1, launcher=None, build
     execution = launch_palace(plan, raw)
     if execution["status"] != "COMPLETE":
         return execution
-    if (_study(root)[1] != study_sha or file_hash(plan["executable_identity"]["executable"])
+    if (verify_inputs() != study_sha or file_hash(plan["executable_identity"]["executable"])
             != plan["executable_identity"]["executable_sha256"]):
         raise ValueError("Mesh study inputs or Palace executable changed during launch")
     output = {"status": "COMPLETE", "before_sha256": file_hash(receipt / "before.json"),
