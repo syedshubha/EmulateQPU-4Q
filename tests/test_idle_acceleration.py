@@ -65,6 +65,29 @@ class IdleAccelerationTests(unittest.TestCase):
             expected = vectors@(np.exp(-2j*np.pi*t*energies)[:, None]*(vectors.T@inputs))
             np.testing.assert_allclose(state, expected, atol=4e-12)
 
+    def test_real_pulse_tail_uses_bounded_correction_at_both_tolerances(self):
+        model = build_model(linear_chain_cell(2), (3, 3, 3))
+        H = model.H.toarray()
+        ground = model.encoding[:, :1]
+        f01 = float(model.encoded_energies[2]-model.encoded_energies[0])
+        microwave = {'duration_ns': 24., 'drives': [{'mode': 'q0', 'duration_ns': 24.,
+                      'amplitude_GHz': .0197, 'frequency_GHz': f01, 'phase_rad': 0.,
+                      'envelope': 'gaussian', 'sigma_ns': 4.8}]}
+        with threadpool_limits(1), patch('emulateqpu._engine.model.DENSE_ENCODING_LIMIT', 2), patch(
+                'emulateqpu._engine.evolve.LOW_ENERGY_IDLE_RANK', 5):
+            initial = propagate_states(model, microwave, ground)['final']
+            for rtol in (1e-10, 1e-8):
+                result = propagate_states(model, {'duration_ns': 100.}, initial, samples=3,
+                                          keep_states=True, rtol=rtol, atol=1e-12)
+                self.assertIn('Krylov corrections', result['engine'])
+                for t, state in zip(result['times_ns'], result['states'], strict=True):
+                    expected = expm(-2j*np.pi*t*H)@initial
+                    self.assertLess(np.linalg.norm(state-expected), rtol+np.sqrt(len(initial))*1e-12)
+            with patch('emulateqpu._engine.evolve.IDLE_KRYLOV_RANKS', (1,)):
+                fallback = propagate_states(model, {'duration_ns': 100.}, initial)
+        self.assertIn('sparse exponential idle', fallback['engine'])
+        np.testing.assert_allclose(fallback['final'], expm(-200j*np.pi*H)@initial, atol=3e-12)
+
     def test_fixed_noisy_idle_uses_only_a_certified_low_energy_subset(self):
         rng = np.random.default_rng(80)
         basis, _ = np.linalg.qr(rng.normal(size=(12, 12)))

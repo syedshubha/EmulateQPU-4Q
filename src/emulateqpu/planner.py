@@ -222,6 +222,10 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
             # Materialization holds the temporary Kraus blocks and stacked
             # branch together. Checkpoints carry only the base plus kernel.
             readout_workspace=32*coherent_payload+3*branches*coherent_branch
+            if 'spectator_gates' in readout:
+                control_count=max((len((op.get('schedule', op.get('concurrent')) or {}).get('drives', ()))
+                                   for op in operations), default=0)
+                readout_workspace+=64*D*enc_columns+16*branches*control_count*enc_columns**2
         elif readout is not None:
             density_bytes=16*joint_dimension**2
             branch_state=max(branch_state, branches*4*density_bytes)
@@ -230,7 +234,7 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
         can_idle = (any(op.get('op') == 'wait' or op.get('condition') is not None for op in operations)
                     or any(s is None or not (s.get('drives') or s.get('flux')) for s in schedules)
                     or (noise is None and any(_has_long_idle_edge(s, c) for s in schedules)))
-        from ._engine.evolve import LOW_ENERGY_IDLE_RANK
+        from ._engine.evolve import IDLE_KRYLOV_RANKS, LOW_ENERGY_IDLE_RANK
         from ._engine.noise import DENSE_NOISY_IDLE_LIMIT, LOW_ENERGY_NOISY_IDLE_RANK
 
         idle_spectral = 0
@@ -246,6 +250,14 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
                 bytes_per_value, rank = ((8, LOW_ENERGY_IDLE_RANK) if noise is None
                                          else (16, LOW_ENERGY_NOISY_IDLE_RANK))
                 idle_spectral = 6*bytes_per_value*D*min(rank, D)
+                if noise is None:
+                    # The small-tail correction builds one parity at a time
+                    # while retaining the Ritz modes already built on the other.
+                    largest_parity = (D+1)//2 if m['excitation_cap'] is None else D
+                    krylov_rank = min(IDLE_KRYLOV_RANKS[-1], largest_parity)
+                    cached_ritz = 8*D*min(rank, largest_parity)
+                    krylov_peak = 16*(D+2*largest_parity)*krylov_rank+128*krylov_rank**2
+                    idle_spectral = max(idle_spectral, cached_ritz+krylov_peak)
                 # The sparse idle sampler buffers at most nine times at once.
                 idle_sparse = 16*D*columns*min(9, r['solver']['samples'])
         solver_history = 16*D*maximum_factors*branches*r['solver']['samples']

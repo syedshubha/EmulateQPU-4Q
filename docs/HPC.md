@@ -114,10 +114,14 @@ Large dressed encodings first use overlap-tracking Davidson. The automatic
 assignment requires each encoded state to carry over half of its bare row's
 weight and pass the orthogonality check. Ambiguous assignments use the
 shift-invert search. Long idle segments can cache up to 128 low-energy modes
-per parity, in addition to the encoded modes. A candidate expansion must
-meet the requested tolerance after adding the initial off-span norm and a
-finite-time bound from the full Hamiltonian's eigenvector residuals. Any
-column that fails this check uses the full sparse exponential.
+per parity, in addition to the encoded modes. The solver bounds the
+spectral error using the full Hamiltonian's eigenvector residuals. When
+the remaining amplitude exceeds the available budget, the solver tries
+a Krylov expansion of that remainder alone. It integrates the squared
+residual of the proposed phase expansion over the idle interval to bound
+the error at every requested sample. Each accepted correction shares the
+original state error budget with the cached spectral expansion. Columns
+whose corrections fail the bound use the full sparse exponential.
 
 For large noisy idle, the cached basis instead uses up to 64 complex-energy
 modes per generator block. The contractive no-jump evolution gives a
@@ -134,6 +138,13 @@ example. The one-trajectory noisy benchmark used four inputs, 25 µs T1,
 35 µs T2, 2% thermal population and `rtol=1e-8`. Its no-event interval used
 the reduced action and took about 18 s cold and 16 ms warm. Run time depends
 on the input, tolerance and bath.
+
+A resonant 24 ns Gaussian q0 pulse on the full 19,683-state chain left
+`4.98e-4` amplitude outside the dressed subspace and `4.15e-8` outside
+the low-energy cache. A 100 ns idle accepted the Krylov correction at both
+tolerances with `atol=1e-12`. With the low-energy cache already built, it
+took 0.96 s at `rtol=1e-10` and 0.084 s at `rtol=1e-8` on the test
+machine. These timings include constructing the small residual spaces.
 
 ### Configure the site profile
 

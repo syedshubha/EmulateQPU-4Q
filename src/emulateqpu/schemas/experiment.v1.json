@@ -125,6 +125,15 @@
             "poles": {"type": "array", "minItems": 1, "maxItems": 4},
             "representation": {"enum": ["fock_density", "coherent_dressed"]},
             "projection_amplitude_tolerance": {"type": "number", "minimum": 1e-12, "maximum": 0.01},
+            "spectator_gates": {
+              "type": "object",
+              "required": ["qubits", "max_omitted_action"],
+              "properties": {
+                "qubits": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string"}},
+                "max_omitted_action": {"type": "number", "minimum": 0, "maximum": 1}
+              },
+              "additionalProperties": false
+            },
             "transitions": {"type": "array"},
             "reference": {"type": "object"}
           },

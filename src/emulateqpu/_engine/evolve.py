@@ -47,6 +47,8 @@ MAX_SAMPLES = 20000
 CARRIER_STEPS_PER_CYCLE = 16
 MIN_IDLE_EDGE_NS = 5.
 LOW_ENERGY_IDLE_RANK = 128  # per parity block
+IDLE_KRYLOV_RANKS = (24, 48, 96, 128, 192)
+IDLE_KRYLOV_TAIL_BUDGET_FACTOR = 4096.
 VOLTAGE_TO_GHZ_PER_UV = 2 * elementary_charge / h * 1e-15
 
 
@@ -505,6 +507,67 @@ def _low_energy_blocks(model):
     return blocks
 
 
+def _krylov_projection(H, basis, initial, duration):
+    """Bound the full-space evolution error of a projected Hermitian action."""
+    from scipy.linalg import eigh
+    from scipy.linalg.blas import zgemm, zgemv
+
+    reduced = zgemm(1., basis, H@basis, trans_a=2)
+    energies, rotation = eigh((reduced+reduced.conj().T)*.5)
+    modes = zgemm(1., basis, rotation)
+    coefficients = zgemv(1., modes, initial, trans=2)
+    residual = np.empty_like(modes, order='F')
+    for i, energy in enumerate(energies):
+        vector = modes[:, i]
+        residual[:, i] = H@vector-vector*energy
+    gram = zgemm(1., residual, residual, trans_a=2)
+    weights = gram*coefficients.conj()[:, None]*coefficients[None, :]
+    delta = duration*(energies[:, None]-energies[None, :])
+    # The exact mean squared defect of the proposed phase expansion gives a
+    # uniform Duhamel bound after Cauchy-Schwarz integration over [0, T].
+    kernel = np.exp(1j*np.pi*delta)*np.sinc(delta)
+    defect_amplitude = abs(coefficients)@np.sqrt(np.maximum(0., gram.diagonal().real))
+    roundoff = 32*np.finfo(float).eps*(len(initial)+len(energies))*defect_amplitude**2
+    mean_square = max(0., (weights*kernel).sum().real+roundoff)
+    error = np.linalg.norm(initial-modes@coefficients)+2*np.pi*duration*np.sqrt(mean_square)
+    return error, (modes, energies, coefficients)
+
+
+def _krylov_idle_tail(H, initial, duration, budget):
+    """Evolve a small residual in a Krylov space only when its defect fits."""
+    from scipy.linalg.blas import zgemv
+
+    amplitude = np.linalg.norm(initial)
+    if amplitude <= budget:
+        return ()
+    if amplitude > IDLE_KRYLOV_TAIL_BUDGET_FACTOR*budget:
+        return None
+    rank = min(len(initial), IDLE_KRYLOV_RANKS[-1])
+    checkpoints = {*IDLE_KRYLOV_RANKS, rank}
+    basis = np.empty((len(initial), rank), complex, order='F')
+    basis[:, 0] = initial/amplitude
+    for size in range(1, rank+1):
+        subset = basis[:, :size]
+        if size in checkpoints:
+            error, action = _krylov_projection(H, subset, initial, duration)
+            if error <= budget:
+                return action
+            del action
+        if size == rank:
+            break
+        direction = H@basis[:, size-1]
+        scale = np.linalg.norm(direction)
+        for _ in range(2):
+            weights = zgemv(1., subset, direction, trans=2)
+            direction = zgemv(-1., subset, weights, beta=1., y=direction, overwrite_y=1)
+        remainder = np.linalg.norm(direction)
+        if remainder <= 4*np.finfo(float).eps*scale:
+            error, action = _krylov_projection(H, subset, initial, duration)
+            return action if error <= budget else None
+        basis[:, size] = direction/remainder
+    return None
+
+
 def _propagate_low_energy_columns(model, V, times, states, pending, budget, dressed):
     """Propagate only columns that pass a finite-time full-space error bound."""
     tail = V[:, pending].copy()
@@ -522,20 +585,45 @@ def _propagate_low_energy_columns(model, V, times, states, pending, budget, dres
         tail[rows] -= _real_spmm(vectors, weights)
         error += residuals@abs(weights)
         pieces.append((rows, low_energies, vectors, weights))
-    # The full evolution is unitary. Duhamel gives the unrepresented
-    # initial norm plus the integrated residual of the proposed solution.
-    error = np.linalg.norm(tail, axis=0)+2*np.pi*times[-1]*error
-    within = error <= budget[pending]
+    # The full evolution is unitary. Split the error budget between the
+    # spectral defects and the unrepresented initial state.
+    remainder_budget = budget[pending]-2*np.pi*times[-1]*error
+    tail_norm = np.linalg.norm(tail, axis=0)
+    within = tail_norm <= remainder_budget
+    can_correct = (~within) & (remainder_budget > 0.) & (tail_norm <= IDLE_KRYLOV_TAIL_BUDGET_FACTOR*remainder_budget)
+    corrected = np.zeros(len(pending), bool)
+    if np.any(can_correct):
+        operators = []
+        for parity in (0, 1):
+            rows = np.flatnonzero(model.basis.parity == parity)
+            if len(rows):
+                operators.append((rows, model.H[rows][:, rows]))
+        for k in np.flatnonzero(can_correct):
+            corrections = []
+            for rows, block in operators:
+                local = tail[rows, k]
+                allowance = remainder_budget[k]*(np.linalg.norm(local)/tail_norm[k])
+                action = _krylov_idle_tail(block, local, times[-1], allowance)
+                if action is None:
+                    break
+                if action:
+                    corrections.append((rows, action))
+            else:
+                for rows, (ritz, ritz_energies, ritz_coefficients) in corrections:
+                    for i, t in enumerate(times[1:], start=1):
+                        states[i, rows, pending[k]] = ritz@(np.exp(-2j*np.pi*t*ritz_energies)*ritz_coefficients)
+                corrected[k] = True
+    within |= corrected
     selected = pending[within]
     if len(selected):
         for time_index, time_ns in enumerate(times[1:], start=1):
             target = states[time_index]
             if dressed is not None:
-                target[:, selected] = modes@(np.exp(-2j*np.pi*time_ns*energies)[:, None]*dressed_weights[:, within])
+                target[:, selected] += modes@(np.exp(-2j*np.pi*time_ns*energies)[:, None]*dressed_weights[:, within])
             for rows, low_energies, vectors, weights in pieces:
                 phase = np.exp(-2j*np.pi*time_ns*low_energies)[:, None]
                 target[np.ix_(rows, selected)] += _real_spmm(vectors, phase*weights[:, within])
-    return pending[~within]
+    return pending[~within], bool(np.any(corrected))
 
 
 def _sparse_idle_states(model, V, times, states, rtol, atol):
@@ -584,7 +672,9 @@ def _sparse_idle_states(model, V, times, states, rtol, atol):
             states[i][:, pending] = np.exp(phase_scale*t*H.diagonal())[:, None]*V[:, pending]
         return 'sparse diagonal idle evolution'
     if times[-1] >= MIN_IDLE_EDGE_NS or hasattr(model, '_low_energy_idle_blocks'):
-        pending = _propagate_low_energy_columns(model, V, times, states, pending, budget, dressed)
+        pending, corrected = _propagate_low_energy_columns(model, V, times, states, pending, budget, dressed)
+        if not len(pending) and corrected:
+            return 'residual-certified low-energy spectral idle with Krylov corrections'
         if not len(pending):
             return 'residual-certified low-energy spectral idle evolution'
     for parity in (0, 1):

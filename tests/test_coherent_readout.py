@@ -6,8 +6,10 @@ from tempfile import TemporaryDirectory
 import unittest
 
 import numpy as np
+from scipy.sparse import diags
 from threadpoolctl import threadpool_limits
 
+from emulateqpu._engine.evolve import propagate_states
 from emulateqpu._engine.model import build_model
 from emulateqpu._engine.program import run_program
 from emulateqpu.api import load_result, resume_request, run_request
@@ -50,6 +52,23 @@ def _single_circuit_request():
     request['program'] = dict(readout_memory=dict(representation='coherent_dressed', poles=_poles()),
                               operations=_paired_windows(.025))
     return request
+
+
+def _spectator_program(model, *, tolerance=.05, spectator_shift=.4):
+    pole = dict(name='r_q0', frequency_GHz=6.5, energy_decay_per_ns=.1, input_decay_per_ns=.06,
+                dispersive_shifts_MHz={'q0': [0., -15., -30.], 'q1': [0., spectator_shift, 2*spectator_shift]})
+    frequency = model.encoded_energies[1]-model.encoded_energies[0]
+    drive = dict(mode='q1', frequency_GHz=frequency, amplitude_GHz=.04, envelope='cosine')
+    tone = dict(resonator='r_q0', frequency_GHz=6.5, amplitude_sqrt_photons_per_ns=.12)
+    simultaneous = dict(op='measure', key='readout', qubits=['q0'],
+                        instrument=dict(model='persistent_dispersive', duration_ns=8., drives=[tone]),
+                        concurrent=dict(duration_ns=8., drives=[drive]))
+    later = dict(op='evolve', schedule=dict(duration_ns=8., drives=[{**drive, 'phase_rad': .7}]))
+    return dict(initial=dict(kind='dressed_superposition', amplitudes={s: .5 for s in ('00', '01', '10', '11')}),
+                readout_memory=dict(representation='coherent_dressed', poles=[pole],
+                                    spectator_gates=dict(qubits=['q1'], max_omitted_action=tolerance)),
+                operations=[simultaneous, {'op': 'observe', 'label': 'ringup'}, later],
+                solver=dict(rtol=1e-12, atol=1e-14))
 
 
 class CoherentReadoutTests(unittest.TestCase):
@@ -133,14 +152,75 @@ class CoherentReadoutTests(unittest.TestCase):
         request = _single_circuit_request()
         model = build_model(request['device']['cell'], [3])
         program = request['program']
-        vector = [np.sqrt(1.-1e-6), 0., .001]
+        vector = [np.sqrt(1.-9e-6), 0., .003]
         program['initial'] = dict(kind='vector', real=vector, imag=[0., 0., 0.])
         with self.assertRaisesRegex(ValueError, 'leaves the dressed subspace'):
             run_program(model, program)
-        program['readout_memory']['projection_amplitude_tolerance'] = .002
+        program['readout_memory']['projection_amplitude_tolerance'] = .004
         accepted = run_program(model, program)
-        self.assertAlmostEqual(accepted['compression_discarded_trace'], 1e-6, places=13)
+        self.assertAlmostEqual(accepted['compression_discarded_trace'], 9e-6, places=13)
         self.assertLess(accepted['probability_balance_error'], 1e-12)
+
+    def test_real_microwave_preparation_uses_the_default_projection_bound(self):
+        request = _single_circuit_request()
+        model = build_model(request['device']['cell'], [3])
+        pulse = dict(mode='q0', frequency_GHz=model.encoded_energies[1]-model.encoded_energies[0],
+                     amplitude_GHz=.02, envelope='cosine')
+        schedule = dict(duration_ns=24., drives=[pulse])
+        program = request['program']
+        program['operations'].insert(0, dict(op='evolve', schedule=schedule))
+        with threadpool_limits(limits=1):
+            result = run_program(model, program)
+            prepared = propagate_states(model, schedule, model.encoding[:, :1])['final']
+        leakage = np.linalg.norm(prepared-model.encoding@(model.encoding.conj().T@prepared))
+        self.assertGreater(leakage, 1e-8)
+        self.assertLess(leakage, 1e-3)
+        event = result['trace'][1]['evolution'][0]['dressed_readout_projection']
+        self.assertAlmostEqual(event['maximum_removed_amplitude'], leakage, places=11)
+        self.assertAlmostEqual(event['discarded_input_trace'], leakage**2, places=13)
+
+    def test_concurrent_and_later_spectator_microwaves_match_finite_fock(self):
+        cell = _single_circuit_request()['device']['cell']
+        cell.update(mode_labels=['q0', 'q1'], mode_roles=['data', 'data'], EC_matrix_GHz=[[.24, 0.], [0., .26]],
+                    EJ_idle_GHz=[16., 18.], idle_flux_Phi0=[0., 0.])
+        model = build_model(cell, [3, 3])
+        # Use a closed microwave doublet to compare just the photon/Stark
+        # approximation against the finite-Fock propagation.
+        doublet = diags((model.basis.states[:, 1] < 2).astype(float))
+        model.charge_ops[1] = (doublet@model.charge_ops[1]@doublet).tocsr()
+        approximate = _spectator_program(model)
+        exact = deepcopy(approximate)
+        exact['readout_memory'] = {'poles': [{**exact['readout_memory']['poles'][0], 'levels': 6}]}
+        zero_stark = _spectator_program(model, spectator_shift=0.)
+        checkpoints = []
+        with threadpool_limits(limits=1):
+            actual = run_program(model, approximate, checkpoint_callback=checkpoints.append)
+            resumed = run_program(model, approximate, resume_state=checkpoints[0])
+            reference = run_program(model, exact)
+            no_shift = run_program(model, zero_stark)
+        measured = actual['branches'][0].density()
+        np.testing.assert_allclose(resumed['branches'][0].density(), measured, rtol=0., atol=1e-13)
+        difference = measured-reference['branches'][0].density()
+        without_stark = no_shift['branches'][0].density()-reference['branches'][0].density()
+        observed_error = np.linalg.norm(difference, ord='nuc')
+        ground_sector = model.encoding[:, :2]
+        events = [actual['trace'][i]['evolution'][0]['spectator_gate_approximation'] for i in (0, 2)]
+        self.assertTrue(all(record['projected_microwave'] for record in events))
+        self.assertTrue(all(record['spectator_photon_fluctuation_action_bound'] > 0. for record in events))
+        self.assertLess(observed_error, 2*sum(record['in_encoding_omitted_action_bound'] for record in events))
+        self.assertTrue(all(record['out_of_encoding_microwave_action_bound'] < 1e-12 for record in events))
+        self.assertLess(np.linalg.norm(ground_sector.conj().T@difference@ground_sector, ord='nuc'),
+                        .15*np.linalg.norm(ground_sector.conj().T@without_stark@ground_sector, ord='nuc'))
+        first = actual['observations'][0]['branches'][0]['readout_photons']['r_q0']['mean_photons']
+        self.assertGreater(first, actual['readout_photons'][0]['r_q0']['mean_photons'])
+        self.assertLess(actual['probability_balance_error'], 1e-9)
+        guard = _spectator_program(model, spectator_shift=30.)
+        with self.assertRaisesRegex(ValueError, 'omitted action.*max_omitted_action'):
+            run_program(model, guard)
+        guard = _spectator_program(model)
+        guard['operations'][2]['schedule']['drives'][0]['mode'] = 'q0'
+        with self.assertRaisesRegex(ValueError, 'must target a declared spectator'):
+            run_program(model, guard)
 
     def test_dressed_projection_branches_keep_their_input_probabilities(self):
         request = _single_circuit_request()

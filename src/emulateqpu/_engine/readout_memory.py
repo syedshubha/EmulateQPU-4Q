@@ -30,12 +30,13 @@ MAX_JOINT_DIMENSION = 256
 MAX_POLES = 4
 MAX_POLE_LEVELS = 32
 COHERENT_DRESSED = 'coherent_dressed'
+DEFAULT_PROJECTION_AMPLITUDE = 1e-3
 
 
 def validate_config(cell, dimensions, spec):
     """Normalize a readout-memory specification without allocating a circuit."""
     if not isinstance(spec, dict) or set(spec) - {'poles', 'transitions', 'reference', 'representation',
-                                                  'projection_amplitude_tolerance'}:
+                                                  'projection_amplitude_tolerance', 'spectator_gates'}:
         raise ValueError('Readout memory requires poles and optional transition and reference records')
     representation = spec.get('representation', 'fock_density')
     if representation not in ('fock_density', COHERENT_DRESSED):
@@ -45,6 +46,8 @@ def validate_config(cell, dimensions, spec):
         raise ValueError('Coherent dressed readout does not support measurement-induced transitions')
     if not coherent and 'projection_amplitude_tolerance' in spec:
         raise ValueError('Projection amplitude tolerance requires coherent dressed readout')
+    if not coherent and 'spectator_gates' in spec:
+        raise ValueError('Spectator gate settings require coherent dressed readout')
     poles = spec.get('poles')
     if not isinstance(poles, list) or not 1 <= len(poles) <= MAX_POLES:
         raise ValueError('Readout memory supports one to four explicit resonator poles')
@@ -93,14 +96,55 @@ def validate_config(cell, dimensions, spec):
     result = {'poles': normalized, 'representation': representation,
               'transitions': parse_transitions(spec.get('transitions', []), qubit_dims, pole_levels)}
     if coherent:
-        result['projection_amplitude_tolerance'] = _real(spec.get('projection_amplitude_tolerance', 1e-8),
-                                                        'Projection amplitude tolerance', 1e-12, .01)
+        result['projection_amplitude_tolerance'] = _real(
+            spec.get('projection_amplitude_tolerance', DEFAULT_PROJECTION_AMPLITUDE),
+            'Projection amplitude tolerance', 1e-12, .01)
+        if 'spectator_gates' in spec:
+            gates = spec['spectator_gates']
+            if not isinstance(gates, dict) or set(gates) != {'qubits', 'max_omitted_action'}:
+                raise ValueError('Spectator gates require qubits and a max_omitted_action bound')
+            qubits = gates['qubits']
+            if (not isinstance(qubits, list) or not qubits
+                    or any(not isinstance(q, str) or q not in qubit_dims for q in qubits)
+                    or len(set(qubits)) != len(qubits)):
+                raise ValueError('Spectator gates require a nonempty list of distinct data qubits')
+            result['spectator_gates'] = {
+                'qubits': list(qubits),
+                'max_omitted_action': _real(gates['max_omitted_action'], 'Spectator max omitted action', 0., 1.),
+            }
     if 'reference' in spec:
         if not isinstance(spec['reference'], dict):
             raise ValueError('Readout reference provenance must be an object')
         result['reference'] = deepcopy(spec['reference'])
         digest(result['reference'])
     return result
+
+
+def validate_spectator_schedule(cell, config, schedule):
+    """Require declared spectator controls before testing their projected action."""
+    drives = schedule.get('drives', [])
+    flux = schedule.get('flux', [])
+    if not (drives or flux):
+        return
+    gates = config.get('spectator_gates')
+    if gates is None:
+        raise ValueError('Coherent dressed readout supports active circuit pulses only before the first readout '
+                         'window unless spectator_gates is declared')
+    if flux:
+        raise ValueError('Coherent spectator gates support microwave schedules; use finite Fock readout for flux')
+    for drive in drives:
+        if not isinstance(drive, dict):
+            raise ValueError('Invalid coherent spectator gate drive')
+        if 'line' in drive:
+            transfer = cell.get('drive_lines', {}).get(drive['line'])
+            if transfer is None:
+                raise ValueError('Coherent spectator gate needs a bound physical voltage line')
+            strongest = max(range(len(transfer)), key=lambda i: abs(transfer[i]))
+            target = drive.get('phase_reference', cell['mode_labels'][strongest])
+        else:
+            target = drive.get('mode')
+        if target not in gates['qubits']:
+            raise ValueError('Coherent readout microwave drive must target a declared spectator qubit')
 
 
 def validate_drives(spec, drives):

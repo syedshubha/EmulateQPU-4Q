@@ -120,14 +120,56 @@ dressed-diagonal approximation for each state and pole.
 
 Apply circuit pulses before the first persistent window. At that window the
 solver checks each factor column for amplitude outside the selected dressed
-subspace. `projection_amplitude_tolerance` defaults to $10^{-8}$. For an
-explicitly tolerated residual, the result records the projected amplitude and
-discarded input trace. Subsequent operations support readout, idle, observation,
-virtual Z, and dressed projective measurement. Dressed projectors require the
-complete computational encoding. Use finite-Fock evolution for concurrent
-circuit controls, local-level projectors during readout, circuit noise, or
-measurement-induced transitions. The coherent model represents shared-feedline
-drive delivery with per-pole tones and uses independent pole loss baths.
+subspace. `projection_amplitude_tolerance` defaults to $10^{-3}$ to admit
+small leakage from a preparation pulse. The result records the removed
+amplitude and discarded input trace. The projected branch stays
+subnormalized. Select a tighter tolerance to enforce a smaller projection.
+Subsequent operations support readout, idle, observation, virtual Z, and
+dressed projective measurement. Dressed projectors require the complete
+computational encoding. The coherent model represents shared-feedline drive
+delivery with per-pole tones and uses independent pole loss baths.
+
+### Spectator microwaves during readout
+
+To enable weakly coupled spectator gates, add the following field inside
+`program.readout_memory`:
+
+```json
+"spectator_gates": {"qubits": ["q1"], "max_omitted_action": 0.03}
+```
+
+Use the ordinary `concurrent` schedule on a persistent measure operation
+to run microwaves during its tone, or an `evolve` schedule between
+windows to run them while the poles decay. The selected dressed encoding
+must contain every spectator bit value in each retained combination of
+the remaining bits. Set the budget for the required approximation error
+in each operation. A larger bound permits stronger fields and longer
+windows.
+
+The model groups dressed states by the fixed non-spectator bits. Each
+group sees a pole at the midpoint of that group's projected dispersive
+shifts. The field keeps its phase and history while a gate mixes
+spectator states in that group. Each state also sees a classical Stark
+term $\delta\chi_{s,p}|\alpha_{s,p}(t)|^2$, where $\delta\chi$ is the
+difference between its own shift and the group's midpoint, in angular
+frequency units. The absolute microwave carrier and program phase frame
+are used throughout the gate.
+
+Each operation reports an upper bound on the action of the discarded
+inter-group microwave matrix and the discarded photon fluctuations in the
+displaced vacuum. For the latter the instantaneous coupling magnitude is
+bounded by $\sum_p \max_s |\delta\chi_{s,p}|\max_s |\alpha_{s,p}|$. A run
+rejects a stage when their sum, `in_encoding_omitted_action_bound`,
+exceeds `max_omitted_action`. This is a bound within the dressed-diagonal
+dispersive model. The projected microwave also omits drive-induced
+excursions outside the declared encoding, including virtual higher
+levels that can affect the gate phase. The separate,
+`out_of_encoding_microwave_action_bound` diagnostic integrates a
+conservative operator-norm bound on that coupling. It can be large for
+an off-resonant drive that leaves little leakage and is outside the
+configured action budget. Use finite-Fock evolution for
+those transitions, concurrent flux controls, local-level projectors
+during readout, circuit noise, or measurement-induced transitions.
 
 ## Interpret transitions and truncation
 

@@ -310,6 +310,8 @@ def _run_request(request, output, *, resume_from=None, stop_after_stages=None, d
             public['readout']['reference'] = spec['reference']
         public['backend'] = 'chain-scipy-coherent-dressed-readout'
         public['approximations'][-1] = 'Persistent linear resonator fields with dressed-diagonal dispersive shifts and independent Markov loss'
+        if 'spectator_gates' in spec:
+            public['approximations'].append('Projected spectator microwaves and conditional classical Stark shifts')
     elif r.get('noise') is not None:
         public['noise']={**r['noise'],'trajectories':r['noise'].get('trajectories',1),'seed':r.get('seed',0)}
         public['approximations'].append('Stochastic local Markov baths; channel trace preservation holds in the ensemble')

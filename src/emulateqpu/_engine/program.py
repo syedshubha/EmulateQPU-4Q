@@ -148,7 +148,7 @@ def _evolve_all(model, branches, schedule_for, t0, T, solver, bath, rng):
 
 def validate_readout_memory_program(cell, dimensions, program):
     """Check the program-level resonators and their unconditional readout windows."""
-    from .readout_memory import COHERENT_DRESSED, validate_config, validate_drives
+    from .readout_memory import COHERENT_DRESSED, validate_config, validate_drives, validate_spectator_schedule
 
     spec = program['readout_memory']
     config = validate_config(cell, dimensions, spec)
@@ -160,17 +160,13 @@ def validate_readout_memory_program(cell, dimensions, program):
         if op.get('op') == 'reset':
             raise ValueError('Persistent readout programs support pulse-based reset through conditional evolution')
         if coherent and op.get('op') == 'evolve' and started:
-            schedule = op.get('schedule', {})
-            if schedule.get('drives') or schedule.get('flux'):
-                raise ValueError('Coherent dressed readout supports active circuit pulses only before the first readout window')
+            validate_spectator_schedule(cell, config, op.get('schedule', {}))
         if op.get('op') != 'measure':
             continue
         inst = op.get('instrument', {})
         name = inst.get('model', 'ideal_projective')
         if coherent and (started or name == PERSISTENT_READOUT):
-            concurrent = op.get('concurrent') or {}
-            if concurrent.get('drives') or concurrent.get('flux'):
-                raise ValueError('Coherent dressed readout does not support concurrent circuit pulses after readout begins')
+            validate_spectator_schedule(cell, config, op.get('concurrent') or {})
         if name == 'ideal_projective':
             if coherent and started and inst.get('basis', 'local_levels') != 'dressed_computational':
                 raise ValueError('Coherent dressed readout requires dressed projectors after readout begins')
@@ -416,7 +412,8 @@ def run_program(model, program, *, energies=None, process_inputs=None,
                     branches, amplitude, lost = coherent.project(branches)
                     discarded_total += lost
                     projection = dict(maximum_removed_amplitude=amplitude, discarded_input_trace=lost)
-                events = coherent.evolve(branches, T, t0, instrument, rtol=solver['rtol'], atol=solver['atol'])
+                events = coherent.evolve(branches, T, t0, instrument, schedule_for=select, frame_schedule=_frame_schedule,
+                                         rtol=solver['rtol'], atol=solver['atol'])
                 if projection is not None and events:
                     events[0]['dressed_readout_projection'] = projection
                 return events

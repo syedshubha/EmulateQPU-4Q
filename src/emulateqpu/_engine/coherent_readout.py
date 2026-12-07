@@ -8,6 +8,8 @@ import numpy as np
 from scipy.integrate import solve_ivp
 
 from . import measurement as ms
+from .evolve import (CARRIER_STEPS_PER_CYCLE, _compile_microwaves, _microwave_coefficients,
+                     integration_boundaries, validate_schedule_v2)
 from .model import digest
 from .readout_memory import validate_drives
 
@@ -15,6 +17,20 @@ from .readout_memory import validate_drives
 def _decay_integral(rate, duration):
     """Integral of exp(-rate * t), including the limit at zero rate."""
     return np.divide(-np.expm1(-rate*duration), rate, out=np.full_like(rate, duration), where=rate != 0.)
+
+
+def _envelope_bound(pulse):
+    """Conservative peak |I+iQ| for a normalized microwave envelope."""
+    if pulse['envelope'] == 'sampled':
+        return float(np.max(np.hypot(pulse['samples_I'], pulse['samples_Q'])))
+    if pulse['envelope'] == 'drag':
+        half_width = pulse['duration_ns']/2.
+        sigma = pulse['sigma_ns']
+        extent = min(sigma, half_width)
+        scale = -np.expm1(-.5*(half_width/sigma)**2)
+        slope = extent/sigma**2 * np.exp(-.5*(extent/sigma)**2) / scale
+        return float(np.hypot(1., pulse['drag_coefficient_ns']*slope))
+    return 1.
 
 
 class CoherentReadout:
@@ -46,9 +62,25 @@ class CoherentReadout:
         mean = weights.T @ local
         self.shift_residual_MHz = np.sqrt(np.maximum(0., weights.T @ (local**2)-mean**2))
         self.shift_MHz = mean
+        self.spectators = spec.get('spectator_gates')
         shift = (2*pi*1e-3)*mean
-        self.z = self.kappa/2 + 1j*shift
-        self.shift_difference = shift[:, None, :] - shift[None, :, :]
+        pointer = shift.copy()
+        if self.spectators is not None:
+            data = [model.cell['mode_labels'][i] for i in model.data_modes]
+            spectator_positions = {data.index(q) for q in self.spectators['qubits']}
+            keys = [''.join(bit for i, bit in enumerate(label) if i not in spectator_positions)
+                    for label in self.dressed_labels]
+            sectors = np.array([int(key or '0', 2) for key in keys])
+            for value in np.unique(sectors):
+                rows = sectors == value
+                if np.count_nonzero(rows) != 2 ** len(spectator_positions):
+                    raise ValueError('Dressed encoding must include all spectator bit values in each readout sector')
+                pointer[rows] = .5*(shift[rows].max(axis=0) + shift[rows].min(axis=0))
+            self.same_sector = sectors[:, None] == sectors[None, :]
+        self.pointer_shift_MHz = pointer/(2*pi*1e-3)
+        self.stark_gradient = shift-pointer
+        self.z = self.kappa/2 + 1j*pointer
+        self.shift_difference = pointer[:, None, :] - pointer[None, :, :]
         self.amplitudes = np.zeros_like(self.z)
         self.log_kernel = np.zeros((len(shift), len(shift)), complex)
         self._factor = None
@@ -74,13 +106,16 @@ class CoherentReadout:
         dropped = 0.
         for branch in branches:
             vectors = self.encoding @ (self.encoding.conj().T @ branch.V)
-            error = np.linalg.norm(branch.V-vectors, axis=0)
-            maximum = max(maximum, float(np.max(error, initial=0.)))
+            omitted = branch.V-vectors
+            error = np.linalg.norm(omitted, axis=0)
+            loss = max(0., float(np.real(np.trace(branch.W @ (omitted.conj().T @ omitted)))))
+            mass = branch.probability()
+            weighted = sqrt(loss/max(1., mass))
+            maximum = max(maximum, weighted, float(np.max(error, initial=0.)))
             if maximum > self.spec['projection_amplitude_tolerance']:
                 raise ValueError(f'Coherent readout input leaves the dressed subspace by {maximum:.3g} in amplitude; '
                                  'choose a closed dressed encoding or use finite-Fock readout')
             new = branch.copy(V=vectors)
-            loss = max(0., branch.probability()-new.probability())
             new.discarded_trace += loss
             dropped += loss
             projected.append(new)
@@ -132,20 +167,24 @@ class CoherentReadout:
     def _rate(self, amplitudes):
         return -1j*np.sum(self.shift_difference * amplitudes[:, None, :] * amplitudes[None, :, :].conj(), axis=2)
 
-    def _drive(self, tones, duration, t0, rtol, atol):
-        initial = self.amplitudes
-        size = initial.size
-        kernel_size = self.log_kernel.size
+    def _tone_parameters(self, tones, t0):
         pole_map = {pole['name']: pole for pole in self.spec['poles']}
-        slot = np.array([self.labels.index(t['resonator']) for t in tones])
+        slot = np.array([self.labels.index(t['resonator']) for t in tones], dtype=int)
         detuning = np.array([2*pi*(tone['frequency_GHz']-pole_map[tone['resonator']]['frequency_GHz']) for tone in tones])
         gain = np.array([-sqrt(pole_map[tone['resonator']]['input_decay_per_ns']) *
                          tone['amplitude_sqrt_photons_per_ns']*np.exp(1j*tone['phase_rad']) for tone in tones])
+        return slot, detuning, gain*np.exp(-1j*detuning*t0)
+
+    def _drive(self, parameters, duration, rtol, atol):
+        initial = self.amplitudes
+        size = initial.size
+        kernel_size = self.log_kernel.size
+        slot, detuning, gain = parameters
 
         def derivative(t, y):
             alpha = y[:size].reshape(initial.shape)
             force = np.zeros(len(self.labels), complex)
-            np.add.at(force, slot, gain*np.exp(-1j*detuning*(t+t0)))
+            np.add.at(force, slot, gain*np.exp(-1j*detuning*t))
             return np.r_[(-self.z*alpha+force).ravel(), self._rate(alpha).ravel(), (abs(alpha)**2).ravel()]
 
         y = np.r_[initial.ravel(), np.zeros(kernel_size+size, complex)]
@@ -169,45 +208,188 @@ class CoherentReadout:
         self.amplitudes = initial*np.exp(-self.z*duration)
         return abs(initial)**2*_decay_integral(self.kappa, duration)
 
-    def evolve(self, branches, duration, t0, instrument, *, rtol, atol):
+    def _field_path(self, parameters, drive_time):
+        """Closed-form fields at gate solver times, including the exact drive turn-off."""
+        initial = self.amplitudes
+        slots, detunings, gains = parameters
+        shifted_decay = self.z[:, slots] - 1j*detunings
+
+        def driven(t):
+            output = initial*np.exp(-self.z*t)
+            added = gains*np.exp(-1j*detunings*t)*_decay_integral(shifted_decay, t)
+            np.add.at(output.T, slots, added.T)
+            return output
+
+        turn_off = driven(drive_time)
+
+        def field(t):
+            return driven(t) if t < drive_time else turn_off*np.exp(-self.z*(t-drive_time))
+
+        return field
+
+    def _photon_action_bound(self, parameters, duration, drive_time):
+        """Bound the displaced-vacuum coupling omitted by classical spectator Stark shifts."""
+        slots, _, gain = parameters
+        force = np.zeros(len(self.labels))
+        np.add.at(force, slots, abs(gain))
+        decay = self.kappa/2
+        first = _decay_integral(decay, drive_time)
+        tail = _decay_integral(decay, duration-drive_time)
+        x = decay*drive_time
+        small = x < 1e-4
+        # Integral of the decaying response to a constant positive force.
+        # This polynomial is an upper bound on the Taylor series at small x.
+        int_force = drive_time**2*(.5-x/6+x**2/24)
+        np.divide(drive_time-first, decay, out=int_force, where=~small)
+        initial = np.max(abs(self.amplitudes), axis=0)
+        integrated_abs = initial*first + force*int_force + (initial*np.exp(-x) + force*first)*tail
+        return float(np.max(abs(self.stark_gradient), axis=0) @ integrated_abs)
+
+    def _projected_controls(self, schedule):
+        schedule = validate_schedule_v2(self.model, schedule)
+        pulses, operators = _compile_microwaves(self.model, schedule['drives'])
+        projected = {}
+        cross_sector = {}
+        external = {}
+        for key in {pulse[0] for pulse in pulses}:
+            action = operators[key] @ self.encoding
+            matrix = self.encoding.conj().T @ action
+            residual = action-self.encoding @ matrix
+            gram = residual.conj().T @ residual
+            external[key] = np.sqrt(max(0., np.linalg.eigvalsh(gram)[-1]))
+            projected[key] = np.where(self.same_sector, matrix, 0.)
+            cross_sector[key] = np.linalg.norm(matrix-projected[key], ord=2)
+        omitted = outside = 0.
+        for key, pulse, amplitude, _ in pulses:
+            pulse_action = 2*pi*abs(amplitude)*_envelope_bound(pulse)*pulse['duration_ns']
+            omitted += pulse_action*cross_sector[key]
+            outside += pulse_action*external[key]
+        return schedule, pulses, projected, float(omitted), float(outside)
+
+    def _spectator_evolve(self, coordinates, controls, duration, t0, field, drive_time, detuning, rtol, atol):
+        schedule, pulses, projected, _, _ = controls
+        energy = (2*pi*self.model.encoded_energies)[:, None]
+
+        def derivative(t, flat):
+            rotating = np.exp(-1j*energy*t)*flat.reshape(coordinates.shape)
+            stark = np.sum(self.stark_gradient * abs(field(t))**2, axis=1)
+            action = stark[:, None]*rotating
+            for key, weight in _microwave_coefficients(local_pulses, t, t0).items():
+                action += 2*pi*weight*(projected[key] @ rotating)
+            return (-1j*np.exp(1j*energy*t)*action).ravel()
+
+        edges = integration_boundaries(schedule)
+        edges = np.r_[edges[edges < duration], duration]
+        if 0. < drive_time < duration:
+            edges = np.union1d(edges, [drive_time])
+        y = coordinates.ravel()
+        nfev = 0
+        for start, end in zip(edges[:-1], edges[1:]):
+            local_pulses = tuple(pulse for pulse in pulses if pulse[1]['start_ns'] < end
+                                 and pulse[1]['start_ns'] + pulse[1]['duration_ns'] > start)
+            if not local_pulses and start >= drive_time:
+                occupation = abs(field(start))**2*_decay_integral(self.kappa, end-start)
+                phase = np.sum(self.stark_gradient*occupation, axis=1)
+                y = (np.exp(-1j*phase[:, None])*y.reshape(coordinates.shape)).ravel()
+                continue
+            carrier = max((pulse[1]['frequency_GHz'] for pulse in local_pulses), default=0.)
+            carrier_step = 1/(CARRIER_STEPS_PER_CYCLE*carrier) if carrier else np.inf
+            field_step = pi/(4*detuning) if start < drive_time and detuning else np.inf
+            result = solve_ivp(derivative, (start, end), y, method='DOP853', rtol=rtol, atol=atol,
+                               t_eval=[end], max_step=min(carrier_step, field_step))
+            if not result.success:
+                raise RuntimeError('Coherent spectator gate integration failed: '+result.message)
+            y = result.y[:, -1]
+            nfev += result.nfev
+        return np.exp(-1j*energy*duration)*y.reshape(coordinates.shape), nfev
+
+    def evolve(self, branches, duration, t0, instrument, *, schedule_for, frame_schedule, rtol, atol):
         start = perf_counter()
         schedule_id = digest(dict(duration_ns=duration, flux=[], drives=[]))
         if not duration:
             return []
-        drive_time = 0.
+        drive_time, tones = 0., []
         if instrument is not None:
             tones = [tone for tone in validate_drives(self.spec, instrument.get('drives', []))
                      if tone['amplitude_sqrt_photons_per_ns']]
             if tones:
                 drive_time = instrument.get('drive_duration_ns', min(200., duration))
+        parameters = self._tone_parameters(tones, t0)
+        detuning = max(float(np.max(abs(parameters[1]), initial=0.)), float(np.max(abs(self.z.imag))))
         old_amplitudes = self.amplitudes
+        controls, control_cache = [], {}
+        photon_bound = 0.
+        if self.spectators is not None:
+            field = self._field_path(parameters, drive_time)
+            photon_bound = self._photon_action_bound(parameters, duration, drive_time)
+            action_budget = self.spectators['max_omitted_action']
+            for branch in branches:
+                raw = schedule_for(branch)
+                control = None
+                if raw and raw.get('drives'):
+                    framed = frame_schedule(self.model, raw, branch.frame)
+                    key = digest(framed)
+                    if key not in control_cache:
+                        control_cache[key] = self._projected_controls(framed)
+                    control = control_cache[key]
+                bound = photon_bound + (control[3] if control else 0.)
+                if bound > action_budget:
+                    raise ValueError(f'Coherent spectator approximation omitted action within the encoding '
+                                     f'{bound:.6g} exceeds '
+                                     f'max_omitted_action {action_budget:.6g}')
+                controls.append(control)
+        else:
+            controls = [None]*len(branches)
         integrated = np.zeros(self.amplitudes.shape)
         evaluations = 0
         if drive_time:
-            integrated, evaluations = self._drive(tones, drive_time, t0, rtol, atol)
+            integrated, evaluations = self._drive(parameters, drive_time, rtol, atol)
         if duration > drive_time:
             integrated += self._ringdown(duration-drive_time)
         self._factor = None
-        energy_phase = np.exp(-2j*pi*self.model.encoded_energies*duration)
+        stark_phase = np.sum(self.stark_gradient*integrated, axis=1)
+        energy_phase = np.exp(-1j*(2*pi*self.model.encoded_energies*duration + stark_phase))
         events = []
-        for branch in branches:
+        for branch, control in zip(branches, controls, strict=True):
             previous_mass = branch.probability()
-            branch.V = self.encoding @ (energy_phase[:, None]*(self.encoding.conj().T @ branch.V))
+            coordinates = self.encoding.conj().T @ branch.V
+            circuit_evaluations = 0
+            if control is not None and control[1] and coordinates.size:
+                coordinates, circuit_evaluations = self._spectator_evolve(coordinates, control, duration, t0,
+                                                                         field, drive_time, detuning, rtol, atol)
+            else:
+                coordinates = energy_phase[:, None]*coordinates
+            branch.V = self.encoding @ coordinates
             weights = self._populations(branch)
             total = weights.sum()
             occupation = (weights @ integrated)/total if total > 0. else np.zeros(len(self.labels))
-            events.append(dict(engine='persistent coherent dressed dispersive', schedule_sha256=schedule_id,
-                               nfev=evaluations, record=dict(branch.record),
+            event = dict(engine='persistent coherent dressed dispersive',
+                               schedule_sha256=schedule_id if control is None else digest(control[0]),
+                               nfev=evaluations+circuit_evaluations, record=dict(branch.record),
                                norm_error=abs(branch.probability()-previous_mass),
                                photons_start=self.photon_evidence(branch, old_amplitudes),
                                photons_end=self.photon_evidence(branch),
                                integrated_occupation_ns=dict(zip(self.labels, occupation.tolist(), strict=True)),
                                emitted_photons=dict(zip(self.labels, (self.kappa*occupation).tolist(), strict=True)),
-                               elapsed_s=perf_counter()-start))
+                               elapsed_s=perf_counter()-start)
+            if self.spectators is not None:
+                cross_bound = control[3] if control is not None else 0.
+                event['spectator_gate_approximation'] = {
+                    'projected_microwave': bool(circuit_evaluations),
+                    'spectator_photon_fluctuation_action_bound': photon_bound,
+                    'inter_sector_microwave_action_bound': cross_bound,
+                    'in_encoding_omitted_action_bound': photon_bound+cross_bound,
+                    'out_of_encoding_microwave_action_bound': control[4] if control is not None else 0.,
+                }
+            events.append(event)
         return events
 
     def basis_record(self):
-        return dict(representation='coherent_dressed', circuit_dimension=self.model.basis.dimension,
+        result = dict(representation='coherent_dressed', circuit_dimension=self.model.basis.dimension,
                     dressed_labels=list(self.dressed_labels), poles=list(self.labels),
                     dispersive_shift_MHz=self.shift_MHz.tolist(),
                     discarded_shift_rms_MHz=self.shift_residual_MHz.tolist())
+        if self.spectators is not None:
+            result.update(spectator_gates=self.spectators, pointer_shift_MHz=self.pointer_shift_MHz.tolist(),
+                          spectator_stark_shift_MHz=(self.stark_gradient/(2*pi*1e-3)).tolist())
+        return result
