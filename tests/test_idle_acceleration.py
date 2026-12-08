@@ -121,12 +121,17 @@ class IdleAccelerationTests(unittest.TestCase):
 
     def test_long_idle_refines_an_occupied_dressed_mode_in_its_private_cache(self):
         model = build_model(linear_chain_cell(2), (3, 3, 3))
-        energies, vectors = eigh(model.H.toarray())
+        _, vectors = eigh(model.H.toarray())
         ground_parity = model.basis.parity == 0
         even = np.flatnonzero(np.linalg.norm(vectors[ground_parity], axis=0) > .99)
-        ground, excitation = even[:2]
-        initial = (vectors[:, ground]+1e-4j*vectors[:, excitation])[:, None]
-        model.encoding[:, 0] += 1e-12*vectors[:, excitation]
+        occupied = vectors[:, even[:2]]
+        weights = np.array([1., 1e-4j])[:, None]
+        initial = occupied @ weights
+        # The ground energy is tiny relative to the spectral width. LAPACK's
+        # absolute eigenvalue error can dominate its phase over a microsecond.
+        # Evaluate the two occupied energies directly against the original H.
+        energies = np.sum(occupied*(model.H@occupied), axis=0)/np.sum(occupied**2, axis=0)
+        model.encoding[:, 0] += 1e-12*occupied[:, 1]
         original_encoding = model.encoding.copy()
         with threadpool_limits(1), patch('emulateqpu._engine.model.DENSE_ENCODING_LIMIT', 2), patch(
                 'scipy.sparse.linalg.expm_multiply', side_effect=AssertionError('unexpected sparse fallback')):
@@ -136,7 +141,7 @@ class IdleAccelerationTests(unittest.TestCase):
         np.testing.assert_array_equal(model.encoding, original_encoding)
         budget = 1e-10*np.linalg.norm(initial)+np.sqrt(len(initial))*1e-12
         for t, sample in zip(result['times_ns'], result['states'], strict=True):
-            expected = vectors@(np.exp(-2j*np.pi*t*energies)[:, None]*(vectors.T@initial))
+            expected = occupied @ (np.exp(-2j*np.pi*t*energies)[:, None]*weights)
             self.assertLess(np.linalg.norm(sample-expected), budget)
 
     def test_fixed_noisy_idle_uses_only_a_certified_low_energy_subset(self):

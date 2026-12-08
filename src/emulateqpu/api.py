@@ -88,7 +88,7 @@ def load_model(output):
         local=[tuple(a[f'local_{i}_{j}'].copy() for j in range(3)) for i in range(len(meta['dimensions']))]
         m=ChainModel(meta['cell'],basis,local,ops['H'],{i:ops['cos_'+str(i)] for i in meta['coupler_modes']},
                      {i:ops['charge_'+str(i)] for i in range(len(meta['dimensions']))},tuple(meta['data_modes']),
-                     tuple(meta['coupler_modes']),a['comp_rows'].copy(),a['encoding'].copy(),a['energies'].copy(),meta['analysis'])
+                     tuple(meta['coupler_modes']),a['comp_rows'].copy(),a['encoding'].copy(order='K'),a['energies'].copy(),meta['analysis'])
     if m.identity()!=meta['identity']: raise ValueError('Reloaded finite model identity mismatch')
     return m
 

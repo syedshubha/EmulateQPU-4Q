@@ -119,7 +119,16 @@ class SlowDrift(unittest.TestCase):
             self.assertEqual(load_model(root/'job').identity(), load_model(root/'concrete').identity())
             run_request(req, root/'checkpoint', stop_after_stages=1)
             resumed = run_request(req, root/'resume', resume_from=root/'checkpoint')
-            self.assertEqual(resumed['summary'], job['summary'])
+            self.assertEqual(resumed['drift'], job['drift'])
+            for original, replay in zip(job['trace'], resumed['trace'], strict=True):
+                self.assertEqual([e['quantum_jumps'] for e in original['evolution']],
+                                 [e['quantum_jumps'] for e in replay['evolution']])
+            original, replay = job['summary'].copy(), resumed['summary'].copy()
+            # These observables project onto the encoding with a BLAS reduction;
+            # subtraction from unit survival exposes roundoff in tiny leakage.
+            for key in ('selected_encoding_survival', 'mean_dressed_computational_leakage'):
+                np.testing.assert_allclose(replay.pop(key), original.pop(key), rtol=0., atol=8*np.finfo(float).eps)
+            self.assertEqual(replay, original)
             req['shots'] = 3
             sampled_job = run_request(req, root/'sampledjob')
             self.assertEqual(sampled_job['drift']['offsets'], job['drift']['offsets'])
