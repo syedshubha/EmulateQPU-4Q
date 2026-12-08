@@ -21,3 +21,4 @@ recursive-include reproducibility/mesh-ladder/refined-order *.csv *.json
 
 include reproducibility/backend-decay/compare.py
 include reproducibility/rotating-frame/compare.py reproducibility/rotating-frame/comparison.json
+include reproducibility/rotating-frame/comparison-1us.json

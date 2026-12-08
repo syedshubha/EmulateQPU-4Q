@@ -1,0 +1,120 @@
+{
+  "model": {
+    "cell_sha256": "bb91e314520204dbb53b4f5ecd4f12c39084624016a4d1c689f733a8cf5a4ac0",
+    "dims": [
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3
+    ],
+    "cap": null,
+    "cap_weights": null,
+    "operator_sha256": "75c02dfa2147258820b598f7e4898fd1c6d486d63efc97da5053d3e94d066e00"
+  },
+  "retained_states": 2187,
+  "pulse": {
+    "mode": "q0",
+    "amplitude_GHz": 0.005,
+    "frequency_GHz": 4.81,
+    "envelope": "square"
+  },
+  "solver": {
+    "rtol": 1e-08,
+    "atol": 1e-10
+  },
+  "numerical_threads": 1,
+  "machine": "arm64",
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "numpy_version": "2.4.6",
+  "scipy_version": "1.17.1",
+  "records": [
+    {
+      "duration_ns": 10.0,
+      "inputs": 1,
+      "rotating_seconds": 6.265475292224437,
+      "cache_hits": 0,
+      "gram_error": 1.4988010832439613e-14
+    },
+    {
+      "lab_seconds": 812.1706359582022,
+      "duration_ns": 1000.0,
+      "inputs": 16,
+      "rotating_seconds": 0.1391256251372397,
+      "cache_hits": 1,
+      "gram_error": 5.2473490593653966e-14,
+      "per_input": {
+        "0000": {
+          "state_l2_error": 0.005331788655730221,
+          "normalized_overlap_loss": 2.3837890306133147e-07
+        },
+        "0001": {
+          "state_l2_error": 0.005331788553948946,
+          "normalized_overlap_loss": 2.3837819873584465e-07
+        },
+        "0010": {
+          "state_l2_error": 0.005331770454187265,
+          "normalized_overlap_loss": 2.381849181221085e-07
+        },
+        "0011": {
+          "state_l2_error": 0.005331770487062849,
+          "normalized_overlap_loss": 2.3818453764867797e-07
+        },
+        "0100": {
+          "state_l2_error": 0.0053392006332462745,
+          "normalized_overlap_loss": 1.7435980625979397e-07
+        },
+        "0101": {
+          "state_l2_error": 0.005339200659321595,
+          "normalized_overlap_loss": 1.7435953936217885e-07
+        },
+        "0110": {
+          "state_l2_error": 0.005339206125896094,
+          "normalized_overlap_loss": 1.7454734635435898e-07
+        },
+        "0111": {
+          "state_l2_error": 0.005339206210303314,
+          "normalized_overlap_loss": 1.745472801850667e-07
+        },
+        "1000": {
+          "state_l2_error": 0.004892133026253696,
+          "normalized_overlap_loss": 6.559413215923016e-07
+        },
+        "1001": {
+          "state_l2_error": 0.004892132798234722,
+          "normalized_overlap_loss": 6.559410560269541e-07
+        },
+        "1010": {
+          "state_l2_error": 0.00489213091467603,
+          "normalized_overlap_loss": 6.559042808884641e-07
+        },
+        "1011": {
+          "state_l2_error": 0.004892130999753107,
+          "normalized_overlap_loss": 6.559041422216083e-07
+        },
+        "1100": {
+          "state_l2_error": 0.004869353786930155,
+          "normalized_overlap_loss": 5.545120131955628e-07
+        },
+        "1101": {
+          "state_l2_error": 0.004869353771134216,
+          "normalized_overlap_loss": 5.545119038385948e-07
+        },
+        "1110": {
+          "state_l2_error": 0.004869362150799238,
+          "normalized_overlap_loss": 5.544521011202619e-07
+        },
+        "1111": {
+          "state_l2_error": 0.004869362134424013,
+          "normalized_overlap_loss": 5.54451972334391e-07
+        }
+      },
+      "max_state_l2_error": 0.005339206210303314,
+      "max_state_l2_error_input": "0111",
+      "max_normalized_overlap_loss": 6.559413215923016e-07,
+      "max_normalized_overlap_loss_input": "1000"
+    }
+  ]
+}

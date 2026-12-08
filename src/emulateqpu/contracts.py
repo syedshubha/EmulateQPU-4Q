@@ -310,6 +310,8 @@ def validate_request(request):
 
 
 def example_request(name='small-pulse'):
+    if name == 'four-pole-readout':
+        return json.loads(files('emulateqpu').joinpath('examples', 'four_pole_readout.json').read_text(encoding='utf-8'))
     if name == 'cavity':
         from .cavity import example_request as ce
         return {'schema':EXPERIMENT_SCHEMA,'engine':'cavity','cavity':ce(),

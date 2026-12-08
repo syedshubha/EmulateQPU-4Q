@@ -51,6 +51,7 @@ __pycache__/
 !/reproducibility/rotating-frame/
 !/reproducibility/rotating-frame/compare.py
 !/reproducibility/rotating-frame/comparison.json
+!/reproducibility/rotating-frame/comparison-1us.json
 !/reproducibility/mesh-ladder/
 !/reproducibility/mesh-ladder/README.md
 !/reproducibility/mesh-ladder/results.json

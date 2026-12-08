@@ -318,6 +318,18 @@ boundary population, increasing the cutoff changes the predicted response.
 Calibrating the receiver phase, gain, efficiency, threshold and bath rates
 requires independent measurements.
 
+The bundled four-pole example acquires each qubit in succession on one
+shared output. It uses the full 2,187-state gate-demo circuit and retains
+two photon levels per resonator, giving 34,992 joint amplitudes. Twelve
+shots produce 48 IQ points. Each recorded bit is the threshold decision
+on the corresponding point. The intentionally short 0.5 ns windows and
+assumed receiver parameters exercise recording and photon memory.
+
+```sh
+emulateqpu init --example four-pole-readout --output readout-example
+emulateqpu run readout-example/request.json --output readout-run
+```
+
 ## Use extracted or measured parameters
 
 With field-identified pole IDs, `fullwave from-extraction --readout-modes`

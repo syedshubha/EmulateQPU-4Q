@@ -95,7 +95,7 @@ def main(argv=None):
         from .planner import plan_request
         from .execution import run_study,plan_study,collect_run,resume_run
         if args.command=='doctor':value=doctor()
-        elif args.command=='examples':value={'examples':['small-pulse','feedback','four-qubit','six-data','cavity'],'calibration':'Editable assumed fixtures; uncalibrated'}
+        elif args.command=='examples':value={'examples':['small-pulse','feedback','four-qubit','four-pole-readout','six-data','cavity'],'calibration':'Editable assumed fixtures; uncalibrated'}
         elif args.command=='init':
             value=example_request(args.example)
             args.output.mkdir(parents=True,exist_ok=False)

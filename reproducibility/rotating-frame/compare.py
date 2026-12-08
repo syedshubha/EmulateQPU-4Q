@@ -1,4 +1,5 @@
 """Replay a single-frequency, closed-circuit gate-demo comparison on one CPU thread."""
+import argparse
 import json
 import os
 import platform
@@ -18,7 +19,7 @@ from emulateqpu._engine.model import build_model
 from emulateqpu._engine.evolve import propagate_states
 
 
-def compare():
+def compare(microsecond_reference=False):
     config = gate_demo_request()
     cell = config['device']['cell']
     labels = config['model']['encoding']['labels']
@@ -26,18 +27,21 @@ def compare():
     pulse = {'mode': 'q0', 'amplitude_GHz': .005, 'frequency_GHz': 4.81, 'envelope': 'square'}
     model = build_model(cell, (3,)*7, encoding_labels=labels)
     records = []
-    for duration, columns in ((10., 1), (50., 1), (50., 16), (1000., 16)):
+    windows = ((10., 1, True), (50., 1, True), (50., 16, True), (1000., 16, False))
+    if microsecond_reference:
+        windows = ((10., 1, False), (1000., 16, True))
+    for duration, columns, reference in windows:
         initial = model.encoding[:, :columns]
         schedule = {'duration_ns': duration, 'drives': [pulse]}
         results = {}
-        if duration <= 50.:
+        if reference:
             lab = propagate_states(model, schedule, initial, **options)
             results['lab_seconds'] = lab['elapsed_s']
         rotating = propagate_states(model, {**schedule, 'frame': 'rotating_wave', 'cache_propagator': True},
                                     initial, **options)
         results.update(duration_ns=duration, inputs=columns, rotating_seconds=rotating['elapsed_s'],
                        cache_hits=rotating['propagator_cache_hits'], gram_error=rotating['norm_error'])
-        if duration <= 50.:
+        if reference:
             exact, approximate = lab['final'], rotating['final']
             products = np.sum(exact.conj()*approximate, axis=0)
             norms = np.sum(abs(exact)**2, axis=0)*np.sum(abs(approximate)**2, axis=0)
@@ -57,5 +61,9 @@ def compare():
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--microsecond-reference', action='store_true',
+                        help='Warm the rotating solver, then compare all 16 inputs against 1 µs in the lab frame.')
+    args = parser.parse_args()
     with threadpool_limits(1):
-        print(json.dumps(compare(), indent=2))
+        print(json.dumps(compare(args.microsecond_reference), indent=2))

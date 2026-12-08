@@ -542,12 +542,13 @@ The replay below uses the seven-mode gate-demo circuit with 2,187 states, a 4.81
 | 10 ns | 1 | 2.19 s | 5.87 s cold | 1.78e-04 | 3.15e-08 |
 | 50 ns | 1 | 10.3 s | 0.0676 s warm | 6.57e-04 | 3.04e-07 |
 | 50 ns | 16 | 38.9 s | 0.0804 s warm | 9.64e-04 | 9.07e-07 |
-| 1 µs | 16 | unmeasured | 0.0705 s warm | unmeasured | unmeasured |
+| 1 µs | 16 | 812 s | 0.139 s warm | 5.34e-03 | 6.56e-07 |
 
-At 50 ns, the dressed input `1010` had the largest normalized overlap loss and the largest state-vector error. Each comparison uses the two output vectors for one dressed computational input. The loss is $1-|\langle\psi_{\rm lab}|\psi_{\rm rot}\rangle|^2/(\|\psi_{\rm lab}\|^2\|\psi_{\rm rot}\|^2)$. The L2 error retains relative and global phase. The 1 µs rotating-wave run had a maximum Gram-matrix error of 5.25e-14. Its lab-frame accuracy has not been measured. The saved JSON includes the per-input errors, exact model identity, dependency versions and precision. [Benchmark record](../reproducibility/rotating-frame/comparison.json)
+Each comparison uses the two output vectors for one dressed computational input. The loss is $1-|\langle\psi_{\rm lab}|\psi_{\rm rot}\rangle|^2/(\|\psi_{\rm lab}\|^2\|\psi_{\rm rot}\|^2)$. The L2 error retains relative and global phase. At 50 ns, the dressed input `1010` had the largest normalized overlap loss and state-vector error. The separate 1 µs comparison warmed the cache with a 10 ns pulse. Input `1000` had the largest overlap loss, and `0111` had the largest L2 error. The rotating-wave Gram-matrix error at 1 µs was 5.25e-14. The records include all per-input errors, model identity and solver settings. [Short-window benchmark](../reproducibility/rotating-frame/comparison.json) · [1 µs lab-frame comparison](../reproducibility/rotating-frame/comparison-1us.json)
 
 ```sh
 uv run --locked python reproducibility/rotating-frame/compare.py
+uv run --locked python reproducibility/rotating-frame/compare.py --microsecond-reference
 ```
 
 ## Compare saved tenant states
