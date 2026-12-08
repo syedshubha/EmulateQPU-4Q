@@ -1,7 +1,7 @@
 """Replay quiet-CZ static ZZ using P2 or P3 capacitance tables on the two refined meshes."""
 
 import argparse
-from math import cos, nextafter, pi
+from math import cos, nextafter, pi, prod
 from pathlib import Path
 import json
 
@@ -28,6 +28,8 @@ PAIR_BITS = ("00", "01", "10", "11")
 BASIS_FIT = (6, 9)
 BASIS_CHECKS = ((5, 8), BASIS_FIT, (6, 10))
 NATIVE_ZERO_CHECKS = (*BASIS_CHECKS, (7, 11))
+
+TRIANGLE_LINKS = ((0, 1), (1, 2), (0, 2))
 
 
 def idle_zz(cell, phi, basis=BASIS_FIT, *, spectators=SPECTATORS):
@@ -117,6 +119,85 @@ def mesh_input(design, filename, level, order=2):
     return _matrices(path, design)[0][1], table_hash, record["mesh_sha256"]
 
 
+def triangle_terms(matrix):
+    terms = [float(1e3 * matrix[i, j]) for i, j in TRIANGLE_LINKS]
+    return {"charging_terms_MHz": terms, "product_MHz3": prod(terms)}
+
+
+def replace_direct_term(cell, direct_GHz):
+    matrix = np.array(cell["EC_matrix_GHz"], dtype=float)
+    matrix[0, 2] = matrix[2, 0] = direct_GHz
+    return {**cell, "EC_matrix_GHz": matrix.tolist()}
+
+
+@threadpool_limits.wrap(limits=1)
+def reproduce_triangle_controls(order):
+    design, _ = four_qubit_design(legacy=True)
+    fixture = low_zz_demo_request()["device"]["cell"]
+    fixture_matrix = np.array(fixture["EC_matrix_GHz"])
+    fixture_direct = fixture_matrix[0, 2]
+    park = fixture["idle_flux_Phi0"][1]
+    targets = fixture["provenance"]["bare_f01_targets_GHz"]
+    calibration = demo_calibrations(low_zz_cz=True, excitation_cap=8)["gates"][0]
+    excursion = calibration["schedule"]["flux"][0]["amplitude_Phi0"]
+    orientation = np.ones(len(fixture_matrix))
+    orientation[2] = -1.
+    ground = ("00",)
+    verified_basis = (6, 10)
+    result = {
+        "schema": "emulateqpu.mesh_quiet_zz_triangle_controls.v1",
+        "design_sha256": digest(design),
+        "electrostatic_order": order,
+        "triangle_links": ["q0-c01", "c01-q1", "q0-q1"],
+        "fit_spectator_state": ground[0],
+        "scan_basis_local_levels_and_cap": BASIS_FIT,
+        "verification_basis_local_levels_and_cap": verified_basis,
+        "published_park_Phi0": park,
+        "pulse_excursion_Phi0": excursion,
+        "quiet_local_f01_targets_GHz": targets,
+        "assumed_fixture_triangle": triangle_terms(fixture_matrix),
+        "meshes": {},
+    }
+    for name, (filename, level) in MESHES.items():
+        matrix, table_hash, mesh_hash = mesh_input(design, filename, level, order)
+        matched = retarget({**fixture, "EC_matrix_GHz": matrix.tolist()}, targets)
+        # Local parity on q1 flips every incident charging term, including those outside the triangle.
+        reoriented = orientation[:, None] * matrix * orientation[None, :]
+        flipped = replace_direct_term(matched, -matrix[0, 2])
+        best_park, scan = best_compatible_park(flipped, excursion)
+
+        def signed_zz_cost(strength):
+            return -checked_zz(replace_direct_term(matched, strength), park)
+
+        fit = minimize_scalar(signed_zz_cost, bounds=(0., fixture_direct), method="bounded",
+                              options={"xatol": 1e-11})
+        if not fit.success:
+            raise RuntimeError(f"Could not fit the direct charging term for {name}")
+        # Choose the largest signed ZZ within the search, including both endpoints.
+        tuned_direct = min((0., fixture_direct, fit.x), key=signed_zz_cost)
+        published_cases = {
+            "extracted": matched,
+            "q1_reoriented": {**matched, "EC_matrix_GHz": reoriented.tolist()},
+            "direct_sign_flipped": flipped,
+            "fixture_direct_term": replace_direct_term(matched, fixture_direct),
+            "fitted_direct_term": replace_direct_term(matched, tuned_direct),
+        }
+        result["meshes"][name] = {
+            "mesh_sha256": mesh_hash,
+            "terminal_C_sha256": table_hash,
+            "fitted_direct_term_MHz": float(1e3 * tuned_direct),
+            "published_park_cases": {
+                label: {**triangle_terms(np.asarray(cell["EC_matrix_GHz"])),
+                        "observation": idle_zz(cell, park, verified_basis,
+                                               spectators=SPECTATORS if label == "fitted_direct_term" else ground)}
+                for label, cell in published_cases.items()
+            },
+            "direct_sign_flipped_compatible_bias_scan": scan,
+            "direct_sign_flipped_best_compatible_park": idle_zz(flipped, best_park, verified_basis, spectators=ground),
+        }
+    return result
+
+
 @threadpool_limits.wrap(limits=1)
 def reproduce(order=2):
     design, _ = four_qubit_design(legacy=True)
@@ -180,4 +261,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--order", type=int, choices=(2, 3), default=2,
                         help="electrostatic element order of the source tables (default: 2)")
-    print(json.dumps(reproduce(parser.parse_args().order), indent=2, allow_nan=False))
+    parser.add_argument("--triangle-controls", action="store_true",
+                        help="replay the static orientation and direct charging-term controls")
+    args = parser.parse_args()
+    replay = reproduce_triangle_controls if args.triangle_controls else reproduce
+    print(json.dumps(replay(args.order), indent=2, allow_nan=False))

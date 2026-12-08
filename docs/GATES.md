@@ -343,3 +343,51 @@ installed. [P2 static evidence](../reproducibility/mesh-ladder/quiet-zz-evidence
 uv run --locked --extra physical python reproducibility/mesh-ladder/quiet_zz.py
 uv run --locked --extra physical python reproducibility/mesh-ladder/quiet_zz.py --order 3
 ```
+
+#### Charging-sign controls at the high-coupler park
+
+Reversing a mode's orientation flips every off-diagonal charging term
+incident on it. This leaves the product of the three signed charging
+terms around `q0–c01–q1` invariant. The assumed fixture has a positive
+product with terms +10.97, +10.79, and +0.665 MHz in that order. The P2
+box matrix has a negative product with terms −7.65, −7.74, and
+−0.262 MHz. The P3 box and edge matrices also have negative products.
+The P4 box retains a negative product with terms −7.630, −7.727, and
+−0.251 MHz.
+Reversing the entire `q1` row and column through a diagonal orientation
+transformation preserves the diagonal and reproduces the original ZZ
+to numerical precision on each mesh.
+
+Changing the sign of only the direct `q0–q1` term makes the product
+positive while preserving its magnitude and the remaining charging
+matrix. In the 0–0.186 Φ₀ park scan compatible with the
+bundled positive pulse excursion, all sampled ZZ values remain negative.
+For the P2 box, they range from −21.19 to −13.25 kHz. Zero flux gives the
+smallest magnitude in the cases below. The table uses ground-state
+spectators, matched local frequencies, six local levels, and cap 10.
+The compatible-park scan and direct-term fit use cap 9.
+
+| Mesh | Extracted ZZ at 0.1 Φ₀ (kHz) | Flipped direct sign at 0.1 Φ₀ (kHz) | Flipped direct sign at zero flux (kHz) | Fitted direct term (MHz) | Fitted ZZ at 0.1 Φ₀ (kHz) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| P2 box | −345.856 | −14.999 | −13.248 | +0.39887 | −0.263 |
+| P2 edge | −321.200 | −14.524 | −12.858 | +0.38533 | −0.244 |
+| P3 box | −326.631 | −14.881 | −13.180 | +0.39019 | −0.248 |
+| P3 edge | −316.325 | −14.725 | −13.057 | +0.38475 | −0.240 |
+
+The fit varies only the direct charging term between zero and the assumed
+fixture's magnitude at the published park. The fixture value of +0.665 MHz
+gives a residual magnitude of 56–63 kHz when used with the extracted
+qubit–coupler terms. A smaller positive term near +0.39 MHz gives the
+sub-kHz values above in this controlled circuit perturbation and provides
+a static target for layout studies.
+At the fitted term, all four spectator states stay below 0.27 kHz in
+magnitude in the cap-10 verification.
+Using that target for a gate requires new layout extraction and pulse
+calibration. The replay applies these controls to the saved mesh tables.
+[P2 triangle controls](../reproducibility/mesh-ladder/quiet-zz-triangle-evidence.json)
+· [P3 triangle controls](../reproducibility/mesh-ladder/quiet-zz-triangle-p3-evidence.json)
+
+```sh
+uv run --locked --extra physical python reproducibility/mesh-ladder/quiet_zz.py --triangle-controls
+uv run --locked --extra physical python reproducibility/mesh-ladder/quiet_zz.py --order 3 --triangle-controls
+```

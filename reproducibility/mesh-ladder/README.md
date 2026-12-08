@@ -184,3 +184,29 @@ coupling errors open. The saved-table replay checks the raw tables and
 recomputes both order comparisons. The quiet-ZZ replay separately checks
 the assumed CZ parking conditions on the signed P2 and P3 charging matrices.
 [Quiet-ZZ validation](../../docs/GATES.md#static-check-with-the-refined-electrostatic-meshes)
+
+### Three element orders on the 42 µm box
+
+Palace completed all fourteen P4 terminal solves on the same 357,247
+tetrahedra in 24.9 minutes, with 7.4 GiB observed peak process memory.
+P2 and P3 used two ranks and P4 used four, with one thread per rank.
+P4 used the capacitance-only setting with the same potential-solve tolerance.
+A four-rank P2 control with that estimator setting reproduced the original
+two-rank P2 capacitance matrix to a relative Frobenius difference of
+\(2.52\times10^{-17}\), with no change in the calculated q1 transition.
+The P3→P4 terminal capacitance and differential charging-energy changes
+are 0.59% and 0.62% in relative Frobenius norm, with a largest
+charging-energy diagonal change of 0.63%. The minimum eigenvalues of
+\(C_2-C_3\) and \(C_3-C_4\) are +0.676 fF and +0.217 fF, respectively.
+
+| q1 observable | P2 | P3 | P4 | Remaining change, geometric fit | Remaining change, inverse-order fit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| $f_{01}$ at fixed $E_J$ (MHz) | 4634.143 | 4677.287 | 4691.415 | +6.879 | +16.150 |
+| $E_C/h$ (MHz) | 207.180 | 211.260 | 212.605 | +0.662 | +1.557 |
+
+The q1 frequency increment contracts from +43.14 to +14.13 MHz. The
+geometric and inverse-order limits are 4.69829 and 4.70756 GHz on this
+fixed mesh. The two fitted corrections give the scale of model sensitivity.
+The remaining error from spatial mesh resolution is still open.
+[P4 evidence](refined-order/island-box-p4-evidence.json)
+· [Workstation commands](../../docs/MESH_QUALIFICATION.md#extend-a-fixed-mesh-to-p4)

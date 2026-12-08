@@ -236,6 +236,34 @@ and static ZZ at the design idle biases. Resource stops appear as `INCOMPLETE`.
 The P2-to-P3 change measures order sensitivity on a fixed mesh. An error bound
 requires additional mesh and order evidence.
 
+### Extend a fixed mesh to P4
+
+Use the same registered P2 axis extension and its completed P3 study. The
+capacitance-only option skips the flux-error projection with adaptation
+disabled by setting its separate relative tolerance to 2. The potential
+solver keeps its original tolerance. Palace computes the terminal matrix
+from the potential solutions. The resulting tables support capacitance
+comparisons and exclude estimator-based conclusions. [Pinned Palace driver](https://github.com/awslabs/palace/blob/b92aef83ecfe6d360c4b3d83e2122986297f6778/palace/drivers/electrostaticsolver.cpp#L59-L118)
+
+```sh
+python -m emulateqpu.fullwave.mesh_order prepare island-extension island-p4 --order 4 --capacitance-only
+python -m emulateqpu.fullwave.mesh_order run island-p4 \
+  --executable /opt/palace/bin/palace-arch.bin --build-manifest /opt/palace/build.json \
+  --mpi-ranks 4 --launcher mpirun --memory-mb 10240 --wall-time-s 7200
+python -m emulateqpu.fullwave.mesh_order analyze island-p4 island-p4-report --p3 island-p3
+```
+
+The three-order report checks mesh preprocessing, solver build, and thread
+counts, and records the MPI rank count for every order. For each observable
+it reports the P2→P3 and P3→P4 increments. Resolved, same-sign increments
+with a ratio below one support a conditional geometric decay fit in element
+order. The report also tests a separate inverse-order power law. It reports
+unresolved or noncontracting increments without a geometric estimate. The
+1 Hz numerical floor applies to fit reporting. Three samples determine
+each available fit exactly, so their agreement and limits remain conditional.
+The report also includes the minimum eigenvalue of each coarse-to-fine
+capacitance-matrix difference as a check on the Dirichlet-energy ordering.
+
 ### Adaptive q1 probe
 
 A separate one-step Palace v0.18.0 probe drove the two q1 islands in

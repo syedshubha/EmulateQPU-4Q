@@ -38,6 +38,37 @@ class ExtrapolationFitTests(unittest.TestCase):
                 self.assertEqual(fit["status"], status)
                 self.assertIsNone(fit["limit"])
 
+    def test_fixed_mesh_order_fit_reports_signed_correction_and_alternative_model(self):
+        geometric = mesh_order._fit_in_order([20., 16., 14.])
+        self.assertEqual(geometric["status"], "FIT")
+        self.assertEqual(geometric["increments_MHz"], [-4., -2.])
+        self.assertEqual(geometric["ratio"], .5)
+        self.assertEqual(geometric["geometric"], {"limit_MHz": 12., "P4_to_limit_MHz": -2.})
+
+        samples = [4800. - 400. / order**2 for order in (2, 3, 4)]
+        algebraic = mesh_order._fit_in_order(samples)["algebraic"]
+        self.assertEqual(algebraic["status"], "FIT")
+        self.assertAlmostEqual(algebraic["exponent"], 2.)
+        self.assertAlmostEqual(algebraic["limit_MHz"], 4800.)
+        self.assertAlmostEqual(algebraic["P4_to_limit_MHz"], 25.)
+
+        slow = mesh_order._fit_in_order([100., 110., 118.])
+        self.assertEqual(slow["status"], "FIT")
+        self.assertEqual(slow["algebraic"]["status"], "NO_POSITIVE_ORDER")
+        self.assertIsNone(slow["algebraic"]["limit_MHz"])
+
+    def test_fixed_mesh_order_fit_rejects_unresolved_or_noncontracting_changes(self):
+        resolution = mesh_order.P_FIT_RESOLUTION_MHZ
+        for samples, status in (([1., 2., 2. + resolution / 2], "UNRESOLVED"),
+                                ([1., 2., 1.5], "NONMONOTONIC"),
+                                ([1., 2., 3. - resolution / 2], "UNRESOLVED_CONTRACTION"),
+                                ([1., 2., 4.], "NONCONTRACTING")):
+            with self.subTest(status=status):
+                fit = mesh_order._fit_in_order(samples)
+                self.assertEqual(fit["status"], status)
+                self.assertIsNone(fit["geometric"])
+                self.assertIsNone(fit["algebraic"])
+
 
 @unittest.skipUnless(importlib.util.find_spec("shapely"), "Physical profile required")
 class MeshStudyTests(unittest.TestCase):
@@ -306,7 +337,7 @@ class MeshStudyTests(unittest.TestCase):
                 self.assertEqual(extrapolation["static_ZZ_model"]["tensor_dimension"], 3**7)
                 self.assertEqual(plan["axis_study_sha256"], file_hash(axis_plan_path))
 
-    def test_p3_diagnostic_reuses_the_p2_mesh_and_records_resource_stops(self):
+    def _prepare_order_reference(self):
         axis, extension = self.root / "boxes", self.root / "boxes-extended"
         with patch.object(design, "_mesh_design", side_effect=self._mesh):
             mesh_study.prepare_study(self.study, legacy=True, ladder="refined", full_assembly=True)
@@ -317,15 +348,18 @@ class MeshStudyTests(unittest.TestCase):
         with (patch.object(mesh_study, "plan_palace", return_value=self._launch_plan(p2_case)),
               patch.object(mesh_study, "launch_palace", side_effect=lambda *_: self._write_launch(level, root=extension))):
             mesh_axes.run_axis(extension, level, executable=self.binary)
+        return extension, level
 
+    def test_p3_diagnostic_reuses_the_p2_mesh_and_records_resource_stops(self):
+        extension, level = self._prepare_order_reference()
         root = self.root / "p3"
         plan = mesh_order.prepare_order(extension, root)
         p3_case = root / level
-        p2_config = read_json(p2_case / "electrostatic.json")
+        p2_config = read_json(extension / level / "electrostatic.json")
         expected = {**p2_config, "Solver": {**p2_config["Solver"], "Order": 3}}
         self.assertEqual(read_json(p3_case / "electrostatic.json"), expected)
         self.assertEqual(plan["P2"]["mesh_sha256"], plan["P3"]["mesh_sha256"])
-        self.assertEqual(file_hash(p2_case / "mesh.msh"), file_hash(p3_case / "mesh.msh"))
+        self.assertEqual(file_hash(extension / level / "mesh.msh"), file_hash(p3_case / "mesh.msh"))
         pending = mesh_order.analyze_order(root, self.root / "p3-pending")
         self.assertEqual(pending["status"], "INCOMPLETE")
         self.assertNotIn("comparison", pending)
@@ -359,6 +393,55 @@ class MeshStudyTests(unittest.TestCase):
         self.assertEqual(incomplete["status"], "INCOMPLETE")
         self.assertEqual(incomplete["runs"]["P3"]["reason"], "MEMORY_LIMIT")
         self.assertNotIn("comparison", incomplete)
+
+    def test_p4_diagnostic_requires_matched_receipts_and_reports_fixed_mesh_fits(self):
+        extension, level = self._prepare_order_reference()
+        p3, p4 = self.root / "p3", self.root / "p4"
+        mesh_order.prepare_order(extension, p3)
+        plan = mesh_order.prepare_order(extension, p4, order=4, capacitance_only=True)
+        p4_case = p4 / level
+        expected = read_json(extension / level / "electrostatic.json")
+        expected["Solver"]["Order"] = 4
+        expected["Solver"]["Linear"]["EstimatorTol"] = 2.
+        self.assertEqual(read_json(p4_case / "electrostatic.json"), expected)
+        self.assertEqual(plan["P2"]["mesh_sha256"], file_hash(p4_case / "mesh.msh"))
+
+        with self.assertRaisesRegex(ValueError, "requires the registered P3 study"):
+            mesh_order.analyze_order(p4, self.root / "missing-p3")
+        pending = mesh_order.analyze_order(p4, self.root / "p4-pending", p3=p3)
+        self.assertEqual(pending["status"], "INCOMPLETE")
+        self.assertNotIn("fixed_mesh_extrapolation", pending)
+
+        for root, scale, ranks in ((p3, .99, 2), (p4, .985, 4)):
+            with (patch.object(mesh_study, "plan_palace", return_value=self._launch_plan(root / level, ranks=ranks)),
+                  patch.object(mesh_study, "launch_palace",
+                               side_effect=lambda *_: self._write_launch(level, root=root, scale=scale, ranks=ranks))):
+                mesh_order.run_order(root, executable=self.binary, mpi_ranks=ranks)
+        receipt = read_json(p4_case / "mesh-study-run" / "before.json")
+        self.assertTrue(receipt["diagnostic"])
+        self.assertEqual(receipt["study_sha256"], file_hash(p4 / mesh_order.PLAN_FILE))
+        self.assertEqual(receipt["config_sha256"], plan["P4"]["config_sha256"])
+
+        complete = mesh_order.analyze_order(p4, self.root / "p4-complete", p3=p3)
+        self.assertEqual(complete["status"], "COMPLETE")
+        self.assertFalse(complete["electrostatic_mesh_qualified"])
+        self.assertTrue(complete["capacitance_only"])
+        self.assertEqual(complete["solver_orders"], {"P2": 2, "P3": 3, "P4": 4})
+        self.assertEqual(complete["p3_plan_sha256"], file_hash(p3 / mesh_order.PLAN_FILE))
+        self.assertEqual(complete["runs"]["P4"]["run_identity"]["mpi_ranks"], 4)
+        interval = complete["comparisons"]["P3_to_P4"]
+        self.assertAlmostEqual(interval["metrics"]["terminal_C_relative_frobenius"], .005 / .985)
+        self.assertGreater(complete["minimum_C_coarse_minus_fine_eigenvalue_fF"]["P3_to_P4"], 0.)
+        fit = complete["fixed_mesh_extrapolation"]["fixed_EJ_local_f01_MHz"]["q1"]
+        self.assertEqual(fit["status"], "FIT")
+        self.assertAlmostEqual(fit["samples_MHz"][-1], 1000 * interval["fixed_EJ_local_f01"]["q1"]["fine_GHz"])
+        self.assertGreater(fit["geometric"]["P4_to_limit_MHz"], 0.)
+
+        (p4_case / design.LADDER_OUTPUT_DIRECTORY / "terminal-C.csv").write_text("Tampered", encoding="utf-8")
+        tampered = mesh_order.analyze_order(p4, self.root / "p4-tampered", p3=p3)
+        self.assertEqual(tampered["status"], "INCOMPLETE")
+        self.assertEqual(tampered["runs"]["P4"]["status"], "INVALID")
+        self.assertNotIn("fixed_mesh_extrapolation", tampered)
 
     def test_shared_ladder_cli_preserves_one_design_across_levels(self):
         frequencies = [6.40, 6.62, 6.84, 7.08]

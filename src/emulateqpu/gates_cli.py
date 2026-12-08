@@ -26,14 +26,14 @@ def add_parser(commands):
             source.add_argument('--cell', type=Path, help='Explicit chain cell JSON, including extracted cells')
             if name == 'template':
                 source.add_argument('--low-zz', action='store_true', help='Select the reduced idle-ZZ reference circuit')
-                source.add_argument('--low-zz-cz', action='store_true', help='Select the circuit and basis for the quiet q0–q1 CZ')
+                source.add_argument('--low-zz-cz', action='store_true', help='Select the quiet q0–q1 CZ template with an assumed charging matrix')
                 source.add_argument('--from-request', type=Path, help='Promote an existing chain request to a gate template')
             else:
                 source.add_argument('--template', type=Path, help='Experiment with a complete dressed encoding')
             command.add_argument('--dimensions', nargs='+', type=int, help='Retained dimensions when using --cell')
             command.add_argument('--excitation-cap', type=int, help='Optional excitation cap for the supplied circuit')
         if name == 'calibrations':
-            command.add_argument('--low-zz-cz', action='store_true', help='Export the quiet q0–q1 CZ calibration')
+            command.add_argument('--low-zz-cz', action='store_true', help='Export the quiet q0–q1 CZ calibration for an assumed charging matrix')
             command.add_argument('--excitation-cap', type=int, help='Quiet CZ basis when using --low-zz-cz')
         elif name == 'calibrate':
             command.add_argument('--refit', action='store_true', help='Fit a new pulse starting from the bundled parameters')

@@ -6,7 +6,7 @@ import numpy as np
 
 from emulateqpu.fullwave.design import four_qubit_design
 from emulateqpu.fullwave.mesh_axes import BOX, BOX_FINE, BULK, EDGE, FINE, MEDIUM, extrapolate_axis
-from emulateqpu.fullwave.mesh_order import _comparison as compare_orders
+from emulateqpu.fullwave.mesh_order import _comparison as compare_orders, order_diagnostics
 from emulateqpu.fullwave.mesh_study import _interval, _local_frequency_changes, _matrices
 from emulateqpu.io import digest, file_hash, read_json
 
@@ -14,7 +14,8 @@ HISTORICAL_AXIS_TABLES = {
     MEDIUM: "refined-p2", FINE: "refined-p2", BULK: "refined-axes", EDGE: "refined-axes",
     BOX: "refined-island-box", BOX_FINE: "refined-island-box",
 }
-STATIC_ZZ_FIT_FIELDS = ("/order", "/limit", "/fine_to_limit", "/fine_to_limit_relative")
+STATIC_ZZ_FIT_FIELDS = ("/order", "/limit", "/fine_to_limit", "/fine_to_limit_relative",
+                       "/ratio", "/exponent", "/limit_MHz", "/P4_to_limit_MHz")
 
 
 def replay_refined(root, design):
@@ -86,7 +87,8 @@ def assert_extrapolation(actual, recorded, location):
             assert_extrapolation(value, expected, f"{location}/{index}")
     elif type(recorded) is float and type(actual) is float:
         rel_tol, abs_tol = 1e-8, 1e-10
-        if "/fixed_idle_static_ZZ_MHz/" in location and location.endswith(STATIC_ZZ_FIT_FIELDS):
+        if "/fixed_idle_static_ZZ_MHz/" in location and (location.endswith(STATIC_ZZ_FIT_FIELDS)
+                                                       or "/increments_MHz/" in location):
             # Fitting differences of ZZ values amplifies eigensolver roundoff.
             rel_tol, abs_tol = 1e-6, 1e-9
         if "/fixed_idle_static_ZZ_MHz/" in location and location.endswith("/delta_kHz"):
@@ -111,14 +113,15 @@ def replay_orders(root, design, filename):
     if digest(design) != saved["design_sha256"]:
         raise ValueError("The current chip design differs from the order diagnostic")
     runs = saved["runs"]
-    if runs["P2"]["mesh_sha256"] != runs["P3"]["mesh_sha256"]:
+    if len({run["mesh_sha256"] for run in runs.values()}) != 1:
         raise ValueError("The order diagnostic changed meshes")
     matrices = {}
-    for order, folder in (("P2", "refined-extrapolation"), ("P3", "refined-order")):
-        run = runs[order]
+    for order, run in runs.items():
         if run["status"] != "COMPLETE":
             continue
-        table = root / folder / f"{run['level']}-terminal-C.csv"
+        folder = "refined-extrapolation" if order == "P2" else "refined-order"
+        suffix = "-P4" if order == "P4" else ""
+        table = root / folder / f"{run['level']}{suffix}-terminal-C.csv"
         if order == "P2":
             matched = root / "refined-order" / f"{run['level']}-P2-terminal-C.csv"
             if matched.is_file():
@@ -127,9 +130,15 @@ def replay_orders(root, design, filename):
             raise ValueError(f"Saved capacitance SHA-256 mismatch for {table}")
         matrices[order], _ = _matrices(table, design)
     if saved["status"] == "COMPLETE":
-        comparison = compare_orders(matrices["P2"], matrices["P3"], design)
-        assert_interval(comparison, saved["comparison"], f"P2 to P3 {filename}")
-        assert_extrapolation(comparison, saved["comparison"], filename)
+        if "P4" in runs:
+            diagnostics = order_diagnostics(matrices, design)
+            for key, value in diagnostics.items():
+                assert_extrapolation(value, saved[key], f"{filename}/{key}")
+            print(f"P2, P3 and P4 {filename}  verified fixed-mesh comparisons and fits")
+        else:
+            comparison = compare_orders(matrices["P2"], matrices["P3"], design)
+            assert_interval(comparison, saved["comparison"], f"P2 to P3 {filename}")
+            assert_extrapolation(comparison, saved["comparison"], filename)
     else:
         print(f"P2 to P3 {filename}  {saved['status']}")
 
@@ -162,6 +171,7 @@ def main():
     replay_diagnostic(root, design, "refined-extrapolation", "edge-evidence.json")
     replay_orders(root, design, "island-box-evidence.json")
     replay_orders(root, design, "edge-evidence.json")
+    replay_orders(root, design, "island-box-p4-evidence.json")
 
 
 if __name__ == "__main__":
