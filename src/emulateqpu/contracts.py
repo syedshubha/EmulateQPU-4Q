@@ -186,12 +186,11 @@ def validate_request(request):
     if any(dims[i] < 3 for i,role in enumerate(c['mode_roles']) if role == 'data'):
         raise ValueError('Data modes need three levels to represent leakage')
     if r.get('noise') is not None:
-        from ._engine.noise import DRESSED_NOISE_MODEL, validate_noise
+        from ._engine.noise import validate_noise
 
         if type(r.get('seed', 0)) is not int:
             raise ValueError('Noise seed must be an integer')
         validate_noise(c, r['noise'])
-        r['noise'].setdefault('model', DRESSED_NOISE_MODEL)
         noisy_modes = set(r['noise'].get('modes', {})) | set(r['noise'].get('flux_noise_Phi0_sqrt_ns', {}))
         if any(dims[c['mode_labels'].index(label)] < 2 for label in noisy_modes):
             raise ValueError('Bath-coupled modes need at least two retained levels')

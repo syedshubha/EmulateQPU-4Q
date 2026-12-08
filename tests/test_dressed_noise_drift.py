@@ -28,7 +28,8 @@ class DressedNoise(unittest.TestCase):
         for field in ('EJ_idle_GHz', 'idle_flux_Phi0'):
             cell[field] = source[field][:3]
         cell['EC_matrix_GHz'] = [row[:3] for row in source['EC_matrix_GHz'][:3]]
-        spec = {'modes': {label: {'T1_ns': 20000.} for label in cell['mode_labels']}}
+        spec = {'model': 'dressed_markov_trajectories',
+                'modes': {label: {'T1_ns': 20000.} for label in cell['mode_labels']}}
         with threadpool_limits(1):
             model = build_model(cell, (4, 4, 4))
             energies, U = eigh(model.H.toarray())
@@ -51,12 +52,25 @@ class DressedNoise(unittest.TestCase):
     def test_isolated_adjacent_thermal_relaxation(self):
         cell = linear_chain_cell(2, coupling_GHz=0.)
         model = build_model(cell, (3, 2, 3))
-        params = {'modes': {'q0': {'T1_ns': 10., 'thermal_excited_population': .1,
+        params = {'model': 'dressed_markov_trajectories',
+                  'modes': {'q0': {'T1_ns': 10., 'thermal_excited_population': .1,
                                    'two_level_defects': [{'frequency_GHz': 5., 'linewidth_MHz': 8., 'coupling_MHz': 1.}]}}}
         local = build_bath(model, {**params, 'model': 'local_markov_trajectories'})
         dressed = build_bath(model, params)
         for a, b in zip(local.channels, dressed.channels, strict=True):
             np.testing.assert_allclose(a.operator.toarray(), b.operator.toarray(), atol=1e-13)
+
+    def test_noise_model_must_be_named(self):
+        cell = linear_chain_cell(2)
+        model = build_model(cell, (3, 2, 3))
+        with self.assertRaisesRegex(ValueError, 'must name its model'):
+            build_bath(model, {'modes': {'q0': {'T1_ns': 10.}}})
+        request = example('small-pulse')
+        request['noise'] = {'modes': {'q0': {'T1_ns': 10.}}}
+        with self.assertRaises(ValueError):
+            plan_request(request)
+        request['noise']['model'] = 'local_markov_trajectories'
+        self.assertGreater(plan_request(request)['estimates']['bath_operators_bytes'], 0)
 
 
 def drift_request():
@@ -65,7 +79,7 @@ def drift_request():
         {'mode': 'q0', 'amplitude_GHz': .03, 'frequency_GHz': 5., 'envelope': 'square'}]}
     req['measurement'] = {'qubits': ['q0'], 'instrument': {
         'model': 'dispersive_qnd_heterodyne', 'duration_ns': 5., 'outcome': 'record'}}
-    req['noise'] = {'modes': {'q0': {'two_level_defects': [
+    req['noise'] = {'model': 'dressed_markov_trajectories', 'modes': {'q0': {'two_level_defects': [
         {'frequency_GHz': 5., 'linewidth_MHz': 8., 'coupling_MHz': 1.}]}}}
     req['drift'] = {'model': 'band_limited_1_over_f', 'scope': 'job', 'seed': 32,
                     'interval_s': .01, 'frequency_band_Hz': [.05, 10.],

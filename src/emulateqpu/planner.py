@@ -301,7 +301,7 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
             noisy_operators = 32*D*(1+lifetime_terms+flux_terms)
             from ._engine.noise import DRESSED_NOISE_MODEL
 
-            if noise.get('model', DRESSED_NOISE_MODEL) == DRESSED_NOISE_MODEL and noise.get('modes'):
+            if noise['model'] == DRESSED_NOISE_MODEL and noise.get('modes'):
                 # Dense eigensystem, dipole transforms, jump and loss buffers.
                 noisy_operators += D*D*(128+16*lifetime_terms)
                 if readout is not None and not coherent_readout:

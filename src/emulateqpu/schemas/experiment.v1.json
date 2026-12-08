@@ -170,6 +170,7 @@
         {"type": "null"},
         {
           "type": "object",
+          "required": ["model"],
           "properties": {
             "model": {"enum": ["local_markov_trajectories", "dressed_markov_trajectories"]},
             "trajectories": {"type": "integer", "minimum": 1, "maximum": 1024},

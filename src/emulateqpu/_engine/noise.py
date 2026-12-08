@@ -29,8 +29,8 @@ def validate_noise(cell, spec):
         return
     if not isinstance(spec, dict) or set(spec)-{'model', 'trajectories', 'modes', 'flux_noise_Phi0_sqrt_ns'}:
         raise ValueError('Unknown chain noise fields')
-    if spec.get('model', DRESSED_NOISE_MODEL) not in (NOISE_MODEL, DRESSED_NOISE_MODEL):
-        raise ValueError('Unknown chain noise model')
+    if spec.get('model') not in (NOISE_MODEL, DRESSED_NOISE_MODEL):
+        raise ValueError(f'Chain noise must name its model: {NOISE_MODEL} or {DRESSED_NOISE_MODEL}')
     count = spec.get('trajectories', 1)
     if type(count) is not int or not 1 <= count <= 1024:
         raise ValueError('Noise trajectories must be an integer from 1 to 1024')
@@ -171,7 +171,7 @@ def build_bath(model, spec, *, reuse=False):
     dimension = model.basis.dimension
     loss = csr_matrix((dimension, dimension))
     flux_losses = []
-    dressed = (spec.get('model', DRESSED_NOISE_MODEL) == DRESSED_NOISE_MODEL and spec.get('modes'))
+    dressed = spec['model'] == DRESSED_NOISE_MODEL and spec.get('modes')
     spectrum = _DressedSpectrum(model) if dressed else None
     for mode, label in enumerate(model.cell['mode_labels']):
         levels = model.basis.states[:, mode]
