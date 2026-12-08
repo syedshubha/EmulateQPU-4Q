@@ -119,14 +119,15 @@ def validate_cell(cell):
     if any(abs(f) >= .45 for f in flux): raise ValueError('Idle flux must satisfy |Phi/Phi0| < .45')
     c['idle_flux_Phi0'] = flux
     if type(c.get('ncut')) is not int or not 16 <= c['ncut'] <= 48: raise ValueError('Charge cutoff must be an integer 16..48')
+    from .flux_memory import normalize_poles
     lines = c.get('lines', {})
     if not isinstance(lines, dict): raise ValueError('lines must map coupler labels to flux-line recipes')
     couplers = [labels[i] for i in range(m) if roles[i] == 'coupler']
     if set(lines) != set(couplers): raise ValueError('Exactly one declared flux-line recipe per coupler required')
     for name in couplers:
         line = lines[name]
-        if not isinstance(line, dict) or set(line) != set(LINE_KEYS): raise ValueError('Complete line recipe required for '+name)
-        lines[name] = {'tau_ns': _real(line['tau_ns'], 'line tau', 0., 5.), 'gain': _real(line['gain'], 'line gain', .01, 2.),
+        if not isinstance(line, dict) or set(line)-{'poles'} != set(LINE_KEYS): raise ValueError('Complete line recipe required for '+name)
+        lines[name] = {**normalize_poles(line), 'tau_ns': _real(line['tau_ns'], 'line tau', 0., 5.), 'gain': _real(line['gain'], 'line gain', .01, 2.),
             'settling_time_constants': _real(line['settling_time_constants'], 'settling', 3., 10.),
             'rise_fraction': _real(line['rise_fraction'], 'rise fraction', .05, .5)}
     c['lines'] = lines
@@ -134,17 +135,22 @@ def validate_cell(cell):
         if key in c and (not isinstance(c[key], dict) or any(not isinstance(n, str) or not n for n in c[key])):
             raise ValueError(key+' must map physical line labels to transfer coefficients')
     for name, coefficients in c.get('drive_lines', {}).items():
+        if isinstance(coefficients, dict):
+            from ..line_response import validate_transfer
+            c['drive_lines'][name] = validate_transfer(coefficients, m)
+            continue
         if not isinstance(coefficients, list) or len(coefficients) != m:
             raise ValueError(name+' needs one signed drive coefficient per mode')
         c['drive_lines'][name] = [_real(v, name+' drive coefficient') for v in coefficients]
     for name, line in c.get('flux_lines', {}).items():
-        if not isinstance(line, dict) or set(line) != {'transfer_Phi0_per_mA', 'tau_ns',
+        if not isinstance(line, dict) or set(line)-{'poles'} != {'transfer_Phi0_per_mA', 'tau_ns',
                                                         'settling_time_constants', 'rise_fraction'}:
             raise ValueError(name+' needs a current transfer and its line response')
         transfer = line['transfer_Phi0_per_mA']
         if not isinstance(transfer, dict) or set(transfer) != set(couplers) or not couplers:
             raise ValueError(name+' needs one signed flux coefficient per coupler')
         c['flux_lines'][name] = {
+            **normalize_poles(line),
             'transfer_Phi0_per_mA': {q: _real(v, name+' flux coefficient') for q, v in transfer.items()},
             'tau_ns': _real(line['tau_ns'], 'current line tau', 0., 5.),
             'settling_time_constants': _real(line['settling_time_constants'], 'current settling', 3., 10.),
@@ -381,8 +387,8 @@ def dressed_encoding(H, basis, comp_rows, method='auto', candidates=8):
     block, followed by one global assignment over the union of candidates.
     """
     D = H.shape[0]; n = len(comp_rows)
-    if method == 'auto':
-        if D <= DENSE_ENCODING_LIMIT:
+    if method in ('auto', 'prefer_davidson'):
+        if method == 'auto' and D <= DENSE_ENCODING_LIMIT:
             method = 'dense'
         else:
             try:
@@ -396,7 +402,7 @@ def dressed_encoding(H, basis, comp_rows, method='auto', candidates=8):
                     # An eigenvector with over half of a bare row's weight
                     # beats every other eigenvector for that row individually.
                     return V, energies, {**info, 'majority_overlap_assignment': True}
-            method = 'sparse'
+            method = 'dense' if D <= DENSE_ENCODING_LIMIT else 'sparse'
     if method == 'davidson':
         diag = H.diagonal().astype(float); vecs, vals, its = [], [], []
         for b in comp_rows:

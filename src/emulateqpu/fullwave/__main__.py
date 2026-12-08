@@ -14,6 +14,15 @@ from .response import drive_response, load_model
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    lattice = commands.add_parser("prepare-lattice", help="Mesh a rectangular data lattice for electrostatic and eigenmode solves")
+    lattice.add_argument("output", type=Path)
+    lattice.add_argument("--rows", type=int, default=2)
+    lattice.add_argument("--order", type=int, choices=(1, 2), default=2)
+    lattice.add_argument("--columns", type=int, default=2)
+    lattice.add_argument("--refinement", choices=("coarse", "fine"), default="coarse")
+    bind = commands.add_parser("bind-lattice", help="Bind a completed lattice electrostatic solve to a circuit cell")
+    bind.add_argument("case", type=Path)
+    bind.add_argument("output", type=Path)
     prepare = commands.add_parser("prepare", help="Write a fresh geometry, mesh and Palace inputs")
     prepare.add_argument("output", type=Path)
     prepare.add_argument("--refinement", choices=("coarse", "fine"), default="coarse")
@@ -82,6 +91,9 @@ def main(argv=None):
     extraction.add_argument("artifact", type=Path)
     extraction.add_argument("output", type=Path)
     extraction.add_argument("--mesh-report", type=Path, help="Passing mesh report for this terminal table")
+    extraction.add_argument("--drive-transfer", type=Path, help="Reduced absolute Palace junction-voltage report")
+    extraction.add_argument("--drive-projection", type=Path, help="Branch-to-mode weights, phasor sign and reference JSON")
+    extraction.add_argument("--readout-drive-transfer", type=Path, help="Measured modal voltage transfer at readout ports")
     extraction.add_argument("--flux-transfer", type=Path, help="Passing signed flux-transfer.json for this design")
     extraction.add_argument("--line-responses", type=Path, help="JSON current filter recipes keyed by physical line")
     extraction.add_argument("--targets", type=Path, help="JSON idle transition targets in GHz keyed by mode")
@@ -106,6 +118,23 @@ def main(argv=None):
             result = prepare_design(args.output, refinement=args.refinement, frequency_grids=grids,
                                     legacy=args.legacy, readout_topology=args.readout_topology,
                                     readout_frequencies_GHz=args.readout_frequencies_ghz, drive_gap_um=args.drive_gap_um, n_data=args.n_data)
+        elif args.command == "prepare-lattice":
+            from .lattice import prepare_lattice
+            result = prepare_lattice(args.output, args.rows, args.columns, args.refinement, args.order)
+        elif args.command == "bind-lattice":
+            from ..io import atomic_json
+            from .lattice import LATTICE_SCHEMA
+            from .reduction import _case, _stage_output, bind_electrostatic
+            if args.output.exists() or args.output.is_symlink():
+                raise ValueError("Circuit output already exists")
+            case, manifest, design = _case(args.case, read_json(args.case/"field-inputs.json")["refinement"])
+            if design["schema"] != LATTICE_SCHEMA:
+                raise ValueError("Expected a lattice field case")
+            directory = _stage_output(case, manifest, "electrostatic")
+            result = bind_electrostatic(directory, design)
+            result["cell"]["provenance"].update(field_sha256=result["source_sha256"],
+                                                 input_files_sha256=manifest["files_sha256"], refinement=manifest["refinement"])
+            atomic_json(args.output, result["cell"])
         elif args.command == "prepare-assembly":
             from .assembly import prepare_assembly
 
@@ -175,6 +204,8 @@ def main(argv=None):
                                                         "persistent_readout_levels", "coherent_readout_qubits")
                         if (path := getattr(args, key)) is not None}
             result = write_experiment(args.artifact, args.output, mesh_report=args.mesh_report,
+                                      drive_transfer=args.drive_transfer, drive_projection=args.drive_projection,
+                                      readout_drive_transfer=args.readout_drive_transfer,
                                       flux_transfer=args.flux_transfer, readout_amplitude=args.readout_amplitude,
                                       radiative_trajectories=args.radiative_trajectories,
                                       allow_synthetic=args.allow_synthetic, **optional)

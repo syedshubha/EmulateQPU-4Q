@@ -21,6 +21,31 @@
     "request_sha256": {
       "type": "string"
     },
+    "sampling": {
+      "type": "object",
+      "required": ["shots", "seed", "counts", "joint_counts", "records", "iq"],
+      "properties": {
+        "shots": {"type": "integer", "minimum": 1},
+        "seed": {"type": "integer", "minimum": 0},
+        "counts": {"type": "object", "additionalProperties": {
+          "type": "object", "additionalProperties": {"type": "integer", "minimum": 0}
+        }},
+        "joint_counts": {"type": "array", "items": {
+          "type": "object", "required": ["record", "count"],
+          "properties": {"record": {"type": "object"}, "count": {"type": "integer", "minimum": 1}}
+        }},
+        "records": {"type": "array", "items": {
+          "type": "object", "additionalProperties": {"type": "string"}
+        }},
+        "iq": {"type": "array", "items": {"type": "object", "additionalProperties": {
+          "type": "object", "required": ["real", "imag"],
+          "properties": {
+            "real": {"type": "array", "items": {"type": "number"}},
+            "imag": {"type": "array", "items": {"type": "number"}}
+          }
+        }}}
+      }
+    },
     "payload_sha256": {
       "type": "object"
     },

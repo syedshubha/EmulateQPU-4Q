@@ -42,7 +42,7 @@ illustrates the units with assumed parameters.
 ```
 
 Use `measure` with `instrument.model = "persistent_dispersive"` to deliver
-incident tones. The instrument returns an unconditional `unrecorded` outcome.
+incident tones. Its default outcome is `unrecorded`.
 A separate `ideal_projective` operation can read out final level populations
 for a population experiment. A `wait` with the tone off lets the modes decay,
 and an `observe` operation reports their populations at that clock time.
@@ -206,11 +206,117 @@ rates on source states whose destinations the circuit excitation cap excludes.
 Use those diagnostics when choosing a basis. The result saves the reduced
 circuit in `states.npz` and the joint state in `readout_states.npz`.
 
-This model uses independent vacuum baths for the retained resonator poles.
-Its open-system evolution is unconditional. The existing heterodyne
-instrument supplies receiver records in its separate endpoint model.
-Receiver-conditioned dynamics and a common quantum feedline bath require an
-extended instrument.
+The finite-Fock density solver also accepts the collective loss port described below.
+Its emitted-photon diagnostic integrates the collective jump intensity, including interference.
+
+## Run finite shots
+
+Add a positive integer `shots` to a chain experiment with one selected input.
+Each shot starts from the declared input and follows its own reported measurement
+history, including conditional controls. Omit `shots` to enumerate exact branches.
+For example, this runs six successive measurements of the four data modes.
+
+```python
+from emulateqpu import example, run_request
+
+request = example("four-qubit")
+measurement = request.pop("measurement")
+del request["schedule"]
+request["program"] = {"operations": [
+    {"op": "measure", "key": f"m{i}", **measurement} for i in range(6)
+]}
+request.update(shots=256, seed=1729, observables=["measurement", "populations"])
+result = run_request(request, "four-qubit-shots")
+counts = result["sampling"]["counts"]["m5"]
+```
+
+`sampling.records` and `sampling.iq` share the same shot index.
+`counts` gives marginal counts by measurement key and `joint_counts` preserves
+correlations across registers. Unconditional windows have no counts. A continuous-only
+acquisition contributes IQ without a classified bit. Ideal projectors draw Born outcomes. The
+endpoint heterodyne model draws one complex IQ per channel, applies the
+backaction of that record and uses the instrument's threshold for feedback.
+IQ values have real and imaginary arrays in measurement channel order. A
+projector has no IQ receiver. If `states` is requested, `shot_states.npz`
+stores the circuit factors `shot_0_V`, `shot_0_W`, and software `shot_0_frame`
+for shot 0, likewise for subsequent shots. The final density of a shot is
+$V W V^\dagger$. If drift changes the model, each shot's factors refer to
+its own local eigenbasis. The population summary averages labelled populations
+and selected-encoding survival in each shot's own basis. Exact runs support
+operation-boundary checkpoints. A sampled batch can be replayed with its seed.
+
+## Acquire a persistent feedline signal
+
+Use `program.readout_memory.representation = "fock_trajectory"` with `shots`
+to evolve the circuit and retained photon levels jointly. This representation
+carries a state vector through each pulse, measurement, and wait. Relaxation,
+thermal noise, dephasing and declared photon-induced transitions act throughout
+the window. The planner checks sparse joint storage against the worker budget.
+The deterministic `fock_density` reference retains its 256-state joint limit.
+
+For a common transmission line, set `shared_feedline` in the readout memory.
+Each entry specifies the portion of a pole's energy decay emitted into that
+line and its coupling phase. The collective collapse operator is
+$L=\sum_p e^{i\phi_p}\sqrt{\kappa_{p,\rm shared}} a_p$. Each pole's
+remaining decay enters an independent bath. Shared-loss poles evolve in a
+common rotating frame with their nominal frequency differences retained.
+An example with two assumed poles follows.
+
+```json
+{
+  "representation": "fock_trajectory",
+  "step_ns": 0.02,
+  "poles": [
+    {"name": "r0", "frequency_GHz": 6.5, "energy_decay_per_ns": 0.04,
+     "input_decay_per_ns": 0.02, "levels": 4,
+     "dispersive_shifts_MHz": {"q0": [0, -2.4, -4.8]}},
+    {"name": "r1", "frequency_GHz": 6.55, "energy_decay_per_ns": 0.03,
+     "input_decay_per_ns": 0.015, "levels": 4,
+     "dispersive_shifts_MHz": {"q1": [0, -2, -4]}}
+  ],
+  "shared_feedline": {
+    "r0": {"rate_per_ns": 0.02, "phase_rad": 0},
+    "r1": {"rate_per_ns": 0.015, "phase_rad": 0.25}
+  }
+}
+```
+
+Declare one receiver per acquisition. The following operation integrates the
+emitted field in a normalized rectangular temporal mode. The receiver adds
+vacuum noise with variance 1/2 per quadrature and includes the efficiency
+of the observed port. The classifier returns `1` when the measured IQ rotated
+by minus `angle_rad` lies above `threshold` on its real axis. The reference
+plane is the emitted field with the coherent incident baseline displaced.
+
+```json
+{
+  "op": "measure", "key": "syndrome", "qubits": ["q0"],
+  "instrument": {
+    "model": "persistent_dispersive", "outcome": "classified",
+    "duration_ns": 80, "drive_duration_ns": 60,
+    "drives": [{"resonator": "r0", "frequency_GHz": 6.5,
+                "amplitude_sqrt_photons_per_ns": 0.08}],
+    "receiver": {"port": "shared", "efficiency": 0.6, "lo_frequency_GHz": 6.5,
+                 "angle_rad": 0.25, "threshold": 0.1}
+  }
+}
+```
+
+A subsequent `evolve` with `condition = {"key":"syndrome","equals":"1"}`
+can apply a reset pulse while the field rings down. The solver uses split
+Hamiltonian exponential steps and normalized complex Itô diffusion for the
+bath channels. Decrease `step_ns`, increase the retained resonator levels,
+and compare held-out observables within sampling uncertainty to assess
+numerical convergence. `sampling.readout_solver` reports the largest step
+taken, total steps across shots, and largest sampled population at each
+resonator cutoff. A PASS checks probability balance and propagation norms;
+the stochastic state is explicitly normalized at each step.
+`sampling.final_readout_photons` and each
+`observe` report conditional photon occupations and population at the
+highest retained photon level. When an integration has an appreciable
+boundary population, increasing the cutoff changes the predicted response.
+Calibrating the receiver phase, gain, efficiency, threshold and bath rates
+requires independent measurements.
 
 ## Use extracted or measured parameters
 

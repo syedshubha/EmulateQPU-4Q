@@ -24,6 +24,7 @@ def gate_template_from_cell(cell, *, dimensions=None, excitation_cap=None):
     request = example_request()
     edges = [[first, second] for i, first in enumerate(names) for j, second in enumerate(names[i+1:], i+1)
              if checked['EC_matrix_GHz'][i][j]]
+    edges = deepcopy(checked.get('provenance', {}).get('intended_mode_edges', edges))
     origin = checked['parameter_origin']
     if origin == 'extracted_full_cell':
         origin = 'extracted'
@@ -70,14 +71,15 @@ def _block(model, encoding, schedule, solver, indices=None):
     return outputs.conj().T @ result['final']
 
 
-def _microwave_control(model, qubit, line):
+def _microwave_control(model, qubit, line, frequency_GHz):
     if line is None:
         mode = model.cell['mode_labels'].index(qubit)
         return {'mode': qubit}, 'amplitude_GHz', [(1., model.charge_ops[mode])], .5
     columns = model.cell.get('drive_lines', {})
     if line not in columns:
         raise ValueError('Drive line must have a signed voltage transfer in the target cell')
-    weights = np.asarray(columns[line])*VOLTAGE_TO_GHZ_PER_UV
+    from .line_response import drive_coefficients
+    weights = drive_coefficients(model.cell, line, frequency_GHz)*VOLTAGE_TO_GHZ_PER_UV
     operators = [(weight, model.charge_ops[mode]) for mode, weight in enumerate(weights) if weight]
     if not operators:
         raise ValueError('Drive line has zero voltage coupling to the target cell')
@@ -86,7 +88,7 @@ def _microwave_control(model, qubit, line):
 
 def _microwave(model, encoding, gate, qubit, q, idle, solver, *, duration, amplitude, drive_line):
     level1 = single_index(len(idle), q)
-    target, amplitude_key, operators, limit = _microwave_control(model, qubit, drive_line)
+    target, amplitude_key, operators, limit = _microwave_control(model, qubit, drive_line, idle[q])
     dipole = sum(scale*np.vdot(encoding[:, 0], op @ encoding[:, level1]) for scale, op in operators)
     if abs(dipole) < 1e-12:
         raise ValueError('Selected microwave control has no resolved target transition matrix element')
@@ -273,3 +275,181 @@ def calibrate_gate(gate, qubits, *, template=None, refit=False, duration=None, a
 def calibrate_demo_gate(gate, qubits):
     """Reproduce and independently recharacterize a bundled gate."""
     return calibrate_gate(gate, qubits)
+
+
+def _layer_phases(matrix, target, bits):
+    """Maximize the target trace over local output Z phases by coordinate ascent."""
+    coefficients = np.sum(target.conj()*matrix, axis=1)
+    # Seed each angle from the ground-reference row and its single-bit flip.
+    phases = np.array([np.angle(coefficients[single_index(bits.shape[1], i)]*coefficients[0].conj())
+                       for i in range(bits.shape[1])])
+    rotated = coefficients*np.exp(-1j*(bits@phases))
+    for _ in range(64):
+        change = 0.
+        for i in range(bits.shape[1]):
+            active = bits[:, i]
+            zero, one = rotated[~active].sum(), rotated[active].sum()
+            correction = np.angle(one*zero.conjugate())
+            phases[i] += correction
+            rotated[active] *= np.exp(-1j*correction)
+            change = max(change, abs(correction))
+        if change < 1e-10:
+            break
+    return np.angle(np.exp(1j*phases))
+
+
+def calibrate_layer(template, library, instructions, *, max_evaluations=40, scale_range=(.8, 1.2)):
+    """Fit one amplitude multiplier per simultaneous X/SX/CZ on disjoint data qubits.
+
+    Returns a coherent experiment with its full-process target, fitted output
+    phases, measured leakage and replayable schedule. All controls start on a
+    common time origin. An instruction's multiplier scales all its original
+    pulse amplitudes together, preserving its relative I/Q and flux waveform.
+    """
+    from time import monotonic
+    from scipy.optimize import minimize
+    from ._resources import WallTimeLimitError
+    from .contracts import bind_calibration
+    from .gates import _calibrations
+    from .io import digest
+    from .planner import plan_request
+
+    request = validate_request(template)
+    if request['engine'] != 'chain':
+        raise ValueError('Layer calibration requires a chain template')
+    data, _, entries = _calibrations(request, library)
+    spec = request['model']
+    labels = spec['encoding']['labels']
+    if spec['encoding']['kind'] != 'dressed' or len(labels) != 2**len(data):
+        raise ValueError('Layer calibration requires the full dressed computational encoding')
+    if not isinstance(instructions, list) or not 2 <= len(instructions) <= len(data):
+        raise ValueError('A simultaneous layer needs at least two disjoint X, SX or CZ gates')
+    if type(max_evaluations) is not int or max_evaluations < 1+len(instructions):
+        raise ValueError('The layer evaluation budget must include the seed and one trial per gate')
+    if not isinstance(scale_range, (list, tuple)) or len(scale_range) != 2:
+        raise ValueError('Specify lower and upper amplitude scale factors')
+    lower, upper = (_real(x, 'amplitude scale', 0.) for x in scale_range)
+    if not 0. < lower < 1. < upper:
+        raise ValueError('Amplitude scale bounds must be positive and include the seed in their interior')
+    chosen = []
+    used = set()
+    canonical = sorted(labels)
+    target = np.eye(len(labels), dtype=complex)
+    for item in instructions:
+        if not isinstance(item, dict) or set(item) != {'gate', 'qubits'}:
+            raise ValueError('Layer instructions require gate and qubits fields')
+        gate, qubits = item['gate'], item['qubits']
+        if (gate not in ('x', 'sx', 'cz') or not isinstance(qubits, list)
+                or len(qubits) != (2 if gate == 'cz' else 1) or any(q not in data for q in qubits)
+                or len(set(qubits)) != len(qubits) or set(qubits) & used):
+            raise ValueError('Layer gates must act on distinct data qubits')
+        used.update(qubits)
+        indices = tuple(sorted(data.index(q) for q in qubits))
+        if (gate, indices) not in entries:
+            raise ValueError('Missing bound calibration for '+gate+' '+','.join(qubits))
+        row, _ = entries[gate, indices]
+        chosen.append(row)
+        target = gate_target(canonical, gate, indices)@target
+
+    request.pop('program', None)
+    request.pop('shots', None)
+    request.pop('drift', None)
+    request.update(noise=None, measurement=None, calibration=None, metrics=None)
+    request['initial']['labels'] = list(labels)
+    schedule = {'duration_ns': max(row['schedule']['duration_ns'] for row in chosen), 'drives': [], 'flux': []}
+    amplitudes = []
+    for row in chosen:
+        stage = row['schedule']
+        if set(stage)-{'schema', 'duration_ns', 'drives', 'flux', 'purpose', 'output_phases_rad'}:
+            raise ValueError('Layer seeds require standalone lab-frame gate schedules')
+        terms = []
+        for kind in ('drives', 'flux'):
+            for pulse in deepcopy(stage.get(kind, [])):
+                if kind == 'drives' or pulse.get('shape') != 'sampled':
+                    pulse.setdefault('duration_ns', stage['duration_ns']-pulse.get('start_ns', 0.))
+                key = next((name for name in ('amplitude_GHz', 'amplitude_uV', 'amplitude_Phi0', 'amplitude_mA',
+                                               'samples_Phi0', 'samples_mA') if name in pulse), None)
+                if key is None:
+                    raise ValueError('Seed pulse requires an amplitude or sampled flux waveform')
+                terms.append((pulse, key, np.asarray(pulse[key], float)))
+                schedule[kind].append(pulse)
+        if not any(np.any(seed) for _, _, seed in terms):
+            raise ValueError('Each gate needs a nonzero amplitude to tune')
+        amplitudes.append(terms)
+    request.pop('schedule', None)
+    frame_updates = [{'op': 'virtual_z', 'qubit': q, 'angle_rad': 0.} for q in data]
+    request['program'] = {'operations': [{'op': 'evolve', 'schedule': schedule}, *frame_updates]}
+    plan_request(request)
+    deadline = monotonic() + request['resources']['wall_time_s']
+    cell = request['device']['cell']
+    solver = {name: request['solver'][name] for name in ('rtol', 'atol', 'samples')}
+    bits = np.array([[v == '1' for v in label] for label in canonical])
+    best = {}
+    baseline_fidelity = None
+    invalid_trials = 0
+    with threadpool_limits(limits=request['resources']['numerical_threads']):
+        model = build_model(cell, spec['dimensions'], spec['excitation_cap'], cap_exempt=tuple(spec.get('cap_exempt', [])),
+                            encoding_labels=labels)
+        encoding = model.encoding[:, [labels.index(q) for q in canonical]]
+
+        def objective(scales):
+            nonlocal baseline_fidelity, invalid_trials
+            if monotonic() >= deadline:
+                raise WallTimeLimitError('Wall budget reached while fitting simultaneous gates')
+            for scale, terms in zip(scales, amplitudes, strict=True):
+                for pulse, key, seed in terms:
+                    pulse[key] = (scale*seed).tolist()
+            try:
+                validate_schedule_v2(model, schedule)
+            except ValueError:
+                if not best:
+                    raise
+                invalid_trials += 1
+                return 2.
+            while True:
+                trial = propagate_states(model, schedule, encoding, **solver)
+                norm_change = abs(np.vdot(trial['final'], trial['final']).real - np.vdot(encoding, encoding).real)
+                if trial['norm_error'] <= 1e-7 and norm_change < 1e-7:
+                    break
+                if solver['rtol'] <= 1e-13 and solver['atol'] <= 1e-15:
+                    raise ValueError('Simultaneous gate propagation exceeds the process normalization tolerance')
+                solver.update(rtol=max(1e-13, solver['rtol']*.1), atol=max(1e-15, solver['atol']*.1))
+                if monotonic() >= deadline:
+                    raise WallTimeLimitError('Wall budget reached while resolving simultaneous gate accuracy')
+            matrix = encoding.conj().T @ trial['final']
+            if monotonic() >= deadline:
+                raise WallTimeLimitError('Wall budget reached while fitting simultaneous gates')
+            phases = _layer_phases(matrix, target, bits)
+            metrics = gate_metrics(matrix, target, phases)
+            fidelity = metrics['average_gate_fidelity_unconditional']
+            if baseline_fidelity is None:
+                baseline_fidelity = fidelity
+            if not best or fidelity > best['fidelity']:
+                best.update(fidelity=fidelity, schedule=deepcopy(schedule), metrics=metrics, scales=scales.tolist(),
+                            solver=solver.copy(), gram_error=trial['norm_error'])
+            return 1.-fidelity
+
+        count = len(chosen)
+        step = min(.05, .5*(upper-1.))
+        simplex = np.vstack((np.ones(count), np.ones((count, count))+step*np.eye(count)))
+        fit = minimize(objective, np.ones(count), method='Nelder-Mead', bounds=[(lower, upper)]*count,
+                       options={'initial_simplex': simplex, 'maxfev': max_evaluations,
+                                'xatol': 1e-4, 'fatol': 1e-9, 'adaptive': True})
+    metrics = best['metrics']
+    request['solver'].update(best['solver'])
+    order = [canonical.index(label) for label in labels]
+    U = target[np.ix_(order, order)]
+    request['program']['operations'][0]['schedule'] = best['schedule']
+    for update, phase in zip(frame_updates, metrics['output_phases_rad'], strict=True):
+        update['angle_rad'] = -phase
+    request['metrics'] = {'target_unitary': {'real': U.real.tolist(), 'imag': U.imag.tolist()},
+                          'output_phases_rad': [0.]*len(data)}
+    request['purpose'] = 'Joint amplitude fit for concurrent coherent gates on the declared circuit'
+    achieved = {**metrics, 'logical_layer': deepcopy(instructions), 'input_columns': len(labels),
+                'leakage_per_input_labels': canonical, 'amplitude_scales': best['scales'],
+                'scale_range': [lower, upper], 'seed_layer_fidelity': baseline_fidelity,
+                'evaluations': fit.nfev, 'invalid_trials': invalid_trials, 'process_gram_error': best['gram_error'],
+                'optimizer_converged': bool(fit.success), 'optimizer_message': str(fit.message)}
+    request = bind_calibration(request, source='Simultaneous gate calibration from library '+digest(library),
+                               achieved_metrics=achieved)
+    return validate_request(request)

@@ -167,6 +167,8 @@ class Branch:
     log: list = field(default_factory=list)
     block: int = 0                        # process mode: columns form Kraus blocks of `block` labelled inputs, W = I
 
+    flux_line_state: dict | None = None
+
     def probability(self):
         return float(np.real(np.trace(self.W@(self.V.conj().T@self.V))))
 
@@ -181,7 +183,7 @@ class Branch:
         return self.V@self.W@self.V.conj().T
 
     def copy(self, **changes):
-        b = Branch(dict(self.record), self.V.copy(), self.W.copy(), self.frame.copy(), self.discarded_trace, list(self.log), self.block)
+        b = Branch(dict(self.record), self.V.copy(), self.W.copy(), self.frame.copy(), self.discarded_trace, list(self.log), self.block, self.flux_line_state)
         for k, v in changes.items(): setattr(b, k, v)
         return b
 
@@ -342,6 +344,30 @@ def apply_ideal(branch, outcomes, *, spectator_dimension=1):
         else: V = vectors-data@(data.conj().T@vectors)
         res.append((label, branch.copy(V=V.reshape(rows, columns))))
     return res
+
+
+def sample_ideal(branch, outcomes, rng, *, spectator_dimension=1):
+    """Select a projector by its Born weight, then materialize only that outcome."""
+    rows, columns = branch.V.shape
+    vectors = branch.V.reshape(rows // spectator_dimension, spectator_dimension, columns)
+    populations = branch.diagonal().reshape(-1, spectator_dimension).sum(axis=1)
+    mass = branch.probability()
+    weights = []
+    for _, kind, data in outcomes:
+        if kind == 'mask':
+            weight = populations[data].sum()
+        else:
+            overlap = (data.conj().T @ vectors.reshape(len(populations), -1)).reshape(-1, columns)
+            projected = np.trace(branch.W @ (overlap.conj().T @ overlap)).real
+            weight = projected if kind == 'vec' else mass-projected
+        weights.append(max(0., float(weight)))
+    weights = np.asarray(weights)
+    if not np.isclose(weights.sum(), mass, rtol=1e-8, atol=1e-12) or mass <= 0.:
+        raise ValueError('Sampled projectors fail the Born normalization check')
+    index = rng.choice(len(outcomes), p=weights/weights.sum())
+    label, child = apply_ideal(branch, [outcomes[index]], spectator_dimension=spectator_dimension)[0]
+    child.V *= np.sqrt(mass/child.probability())
+    return [(label, child)], {'instrument': 'ideal_projective', 'born_probability': float(weights[index]/mass)}
 
 
 # ------------------------------------------------------------------ dispersive QND heterodyne
@@ -660,14 +686,28 @@ def record_factor(inst, z):
     return np.exp(la-la.max()+1j*np.imag(inst.observed@z.conj()))
 
 
-def apply_qnd(branch, inst, lab, outcome='unconditional', *, classifier_spec=None, record=None, seed=0, tol=1e-15):
+def _qnd_update(branch, factors, lab, rng):
+    if rng is None:
+        return _apply_diag_kraus(branch, factors, lab)
+    # A single hidden Kraus draw preserves the instrument in expectation.
+    # Its conditional weight given z includes the displaced observed mode.
+    level_mass = np.bincount(lab, weights=branch.diagonal(), minlength=len(factors))
+    weights = np.maximum(level_mass @ abs(factors)**2, 0.)
+    total = weights.sum()
+    if total <= 0.:
+        raise ValueError('No representable QND outcome weight')
+    choice = rng.choice(len(weights), p=weights/total)
+    return branch.copy(V=(np.sqrt(total/weights[choice])*factors[lab, choice])[:, None]*branch.V)
+
+
+def apply_qnd(branch, inst, lab, outcome='unconditional', *, classifier_spec=None, record=None, seed=0, tol=1e-15, hidden_rng=None):
     """Returns [(label, branch)] and evidence. 'record' returns one normalized branch with the record's log-likelihood."""
     ev = dict(instrument_id=inst.instrument_id, outcome_mode=outcome)
     if 'receiver_linear_background_IQ' in inst.metadata:
         ev['field_readout'] = inst.metadata
     if outcome == 'unconditional':
         G, drop = kernel_factor(inst.unconditional_kernel, tol); ev['kernel_dropped_weight'] = drop
-        return [('unrecorded', _apply_diag_kraus(branch, G, lab))], ev
+        return [('unrecorded', _qnd_update(branch, G, lab, hidden_rng))], ev
     if outcome == 'classified':
         cls = classifier(inst, classifier_spec); ev['classifier'] = [dict(angle_rad=a, threshold=c) for a, c in cls]
         res = []; ev['kernel_dropped_weight'] = {}
@@ -686,7 +726,7 @@ def apply_qnd(branch, inst, lab, outcome='unconditional', *, classifier_spec=Non
         if z.shape != (inst.observed.shape[1],): raise ValueError('Record must have one complex value per channel')
         amp = record_factor(inst, z)
         Gh, drop = kernel_factor(inst.hidden_kernel, tol)
-        b = _apply_diag_kraus(branch, amp[:, None]*Gh, lab)
+        b = _qnd_update(branch, amp[:, None]*Gh, lab, hidden_rng)
         tr = b.probability(); p0 = branch.probability()
         if not tr > 0: raise ValueError('Record has no representable likelihood')
         b.V = b.V*np.sqrt(p0/tr)

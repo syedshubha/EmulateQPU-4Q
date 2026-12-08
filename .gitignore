@@ -46,6 +46,11 @@ __pycache__/
 *.egg-info/
 
 !/reproducibility/
+!/reproducibility/backend-decay/
+!/reproducibility/backend-decay/compare.py
+!/reproducibility/rotating-frame/
+!/reproducibility/rotating-frame/compare.py
+!/reproducibility/rotating-frame/comparison.json
 !/reproducibility/mesh-ladder/
 !/reproducibility/mesh-ladder/README.md
 !/reproducibility/mesh-ladder/results.json

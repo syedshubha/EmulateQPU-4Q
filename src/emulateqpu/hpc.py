@@ -91,7 +91,7 @@ def validate_profile(value):
         if key.startswith(("SLURM_", "SBATCH_", "PMI_", "PMIX_", "OMPI_COMM_WORLD_")):
             raise ValueError("Profiles cannot override Slurm or MPI allocation variables")
         if key in THREAD_VARIABLES and text != "1":
-            raise ValueError("Each quantum task uses exactly one numerical thread")
+            raise ValueError("The coordinator uses one thread; set numerical_threads in each task request")
     if "shared_root" in profile:
         if not isinstance(profile["shared_root"], str) or not Path(profile["shared_root"]).is_absolute():
             raise ValueError("shared_root must be absolute")
@@ -120,6 +120,8 @@ def render(plan_or_study, profile, output):
         raise ValueError("Rendered run must reside beneath the declared shared_root")
     for task in study["tasks"]:
         resources = task["request"].get("resources", {})
+        if resources.get("numerical_threads", 1) > profile["cpus_per_task"]:
+            raise ValueError("Site CPU allocation is smaller than a task's numerical_threads")
         if resources.get("memory_mb", 1024) > profile["memory_mb"]:
             raise ValueError("Site memory allocation is smaller than a task's declared memory budget")
         if resources.get("wall_time_s", 120) > wall_seconds(profile["wall_time"]):

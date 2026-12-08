@@ -605,6 +605,7 @@ def _write_field_inputs(output, design, configs, groups, materials, cells, refin
                                      "eigenmode": ["eig.csv", "domain-E.csv", "port-EPR.csv", "port-Q.csv"],
                                      "driven-train": ["port-S.csv"], "driven-holdout": ["port-S.csv"]},
                 "campaign_status": "MESH_ONLY"}
+    manifest["expected_outputs"] = {k: v for k, v in manifest["expected_outputs"].items() if k in configs}
     if settings is not None:
         manifest["mesh_settings"] = settings
     if extra_outputs is not None:

@@ -237,3 +237,60 @@ def compare_drive_cases(coarse, fine, output):
               "relative_tolerance": MESH_RELATIVE_TOLERANCE, "absolute_tolerance": MESH_ABSOLUTE_TOLERANCE,
               "coarse": a, "fine": b}
     return _save(output, "drive-transfer-comparison.json", report)
+
+
+def bind_drive_transfer(cell, report, *, modal_projection, phasor_sign, projection_reference):
+    """Bind a reduced Palace report using supplied branch-to-charge-mode voltage weights.
+
+    amplitude_uV then denotes the incident peak voltage at the report's port reference
+    plane. Weights include branch orientation and charge-mode normalization. A positive
+    phasor sign means the supplied report uses Re[V exp(+i omega t)].
+    """
+    from .._engine.model import validate_cell
+
+    import re
+
+    cell = validate_cell(cell)
+    if report.get('schema') != DRIVE_TRANSFER_SCHEMA:
+        raise ValueError('Expected a reduced Palace drive-transfer report')
+    design = cell.get('provenance', {}).get('design_sha256')
+    if not design or design != report.get('design_sha256'):
+        raise ValueError('Drive report and circuit must have the same design_sha256')
+    provenance = report.get('provenance', {})
+    for sha in [*(provenance.get(k) for k in ('field_inputs_sha256', 'mesh_sha256', 'config_sha256', 'receipt_sha256')),
+                provenance.get('native_output_sha256', {}).get('port-V.csv')]:
+        if not isinstance(sha, str) or re.fullmatch('[0-9a-f]{64}', sha) is None:
+            raise ValueError('Drive report needs the mesh, configuration, receipt and voltage-table provenance hashes')
+    if type(phasor_sign) is not int or phasor_sign not in (-1, 1):
+        raise ValueError('Provide the report phasor_sign as +1 or -1')
+    if not isinstance(projection_reference, str) or not projection_reference.strip():
+        raise ValueError('Supply the modal projection reference')
+    grid = _frequencies(report['frequencies_GHz'])
+    sources = [row['label'] for row in report['xy_ports']]
+    branches = [row['label'] for row in report['junction_branches']]
+    modes = cell['mode_labels']
+    if (not sources or not branches or len(set(sources)) != len(sources) or len(set(branches)) != len(branches)
+            or not isinstance(modal_projection, dict) or set(modal_projection) != set(modes)):
+        raise ValueError('Expected unique source and branch labels and explicit projection for every mode')
+    projection = np.zeros((len(modes), len(branches)))
+    for k, mode in enumerate(modes):
+        weights = modal_projection[mode]
+        if not isinstance(weights, dict) or set(weights)-set(branches):
+            raise ValueError('Modal projection must name branches from the supplied report')
+        for label, weight in weights.items():
+            if type(weight) not in (float, int) or not np.isfinite(weight):
+                raise ValueError('Modal projection needs finite real voltage weights')
+            projection[k, branches.index(label)] = weight
+    values = report['junction_voltage_per_incident_xy_voltage']
+    parts = [np.asarray(values[part], dtype=float) for part in ('real', 'imag')]
+    shape = len(grid), len(branches), len(sources)
+    if any(x.shape != shape or not np.isfinite(x).all() for x in parts):
+        raise ValueError('Invalid absolute junction transfer tensor')
+    transfer = projection @ (parts[0] + phasor_sign*1j*parts[1])
+    for j, line in enumerate(sources):
+        cell.setdefault('drive_lines', {})[line] = dict(frequencies_GHz=grid, real=transfer[:, :, j].real.tolist(),
+                                                      imag=transfer[:, :, j].imag.tolist())
+    cell['provenance']['microwave_transfer'] = dict(report_sha256=digest(report), phasor_sign=phasor_sign,
+        modal_projection=deepcopy(modal_projection), projection_reference=projection_reference,
+        input_voltage='incident peak microvolts at the Palace source port')
+    return validate_cell(cell)

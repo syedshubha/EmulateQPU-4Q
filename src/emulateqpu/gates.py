@@ -10,7 +10,7 @@ import numpy as np
 
 from .contracts import bind_calibration, calibration_binding, validate_request
 from ._engine.model import _real, digest
-from ._engine.program import MAX_PROGRAM_OPERATIONS
+from ._engine.program import MAX_PROGRAM_OPERATIONS, measurement_interval_ns
 
 GATE_LIBRARY_SCHEMA = 'emulateqpu.gate-library.v1'
 PRIMITIVES = {'x': 1, 'sx': 1, 'cz': 2, 'rz': 1}
@@ -119,7 +119,13 @@ def _decompose(gate, qubits, angle=None):
 LOGICAL_ARITY = {**PRIMITIVES, **dict.fromkeys(('id', 'h', 'y', 'z', 's', 'sdg', 't', 'tdg', 'sxdg', 'rx', 'ry'), 1), 'cx': 2}
 
 
-def compile_gates(template, library, instructions, *, initial_bits=None):
+def gate_program_context(template):
+    # These physical initial conditions belong to the whole compiled program.
+    return {k: deepcopy(v) for k, v in template.get('program', {}).items()
+            if k in ('readout_memory', 'flux_line_state', 'feedback_latency_ns')}
+
+
+def compile_gates(template, library, instructions, *, initial_bits=None, default_measurement_basis='dressed_computational'):
     """Compile named gate instructions to a standard chain program and unitary target.
 
     Calibrations contain laboratory-time-zero schedules and their measured output
@@ -138,6 +144,31 @@ def compile_gates(template, library, instructions, *, initial_bits=None):
         raise ValueError(f'A logical circuit must have at most {MAX_PROGRAM_OPERATIONS} instructions')
     U = np.eye(len(computational), dtype=complex)
     ops, measurement, used = [], [], {}
+    measured_keys = set()
+
+    default_instrument = {'model': 'ideal_projective', 'basis': default_measurement_basis}
+
+    def append_measurement(qubits, destinations, instrument, duration=None):
+        base = 'bits:' + ','.join(destinations)
+        key = base
+        index = 1
+        while key in measured_keys:
+            index += 1
+            key = f'{base}#{index}'
+        op = {'op': 'measure', 'key': key, 'qubits': list(qubits), 'instrument': deepcopy(instrument)}
+        if duration is not None:
+            op['duration_ns'] = duration
+        interval = measurement_interval_ns(op)
+        ops.append(op)
+        measured_keys.add(key)
+        return interval
+
+    def emit_measurement():
+        if measurement:
+            qs, destinations = zip(*measurement)
+            append_measurement(qs, destinations, default_instrument)
+            measurement.clear()
+
     clock = 0.
     frame = np.zeros(len(labels))
     for row in instructions:
@@ -146,7 +177,7 @@ def compile_gates(template, library, instructions, *, initial_bits=None):
         gate = row['gate']
         allowed = {'gate', 'qubits'}
         if gate == 'measure':
-            allowed.add('destination')
+            allowed.update(('destination', 'instrument', 'duration_ns'))
         elif gate in ('rz', 'rx', 'ry'):
             allowed.add('angle_rad')
         elif gate == 'delay':
@@ -156,19 +187,29 @@ def compile_gates(template, library, instructions, *, initial_bits=None):
         qubits = row.get('qubits', [])
         if not isinstance(qubits, list) or any(q not in labels for q in qubits) or len(set(qubits)) != len(qubits):
             raise ValueError('Instruction requires distinct data labels: ' + gate)
-        if measurement and gate not in ('measure', 'barrier'):
-            raise ValueError('Only terminal measurements are supported')
+        if gate not in ('measure', 'barrier'):
+            emit_measurement()
         if gate == 'barrier':
             continue
         if gate == 'measure':
             destination = row.get('destination')
-            if (len(qubits) != 1 or not isinstance(destination, str) or not destination or ',' in destination
-                    or any(q == qubits[0] or b == destination for q, b in measurement)):
-                raise ValueError('Measurement requires one unused qubit and one unused classical destination')
+            if (len(qubits) != 1 or not isinstance(destination, str) or not destination or ',' in destination):
+                raise ValueError('Measurement requires one qubit and one classical destination')
+            if 'instrument' in row or 'duration_ns' in row:
+                emit_measurement()
+                instrument = row.get('instrument', default_instrument)
+                if not isinstance(instrument, dict):
+                    raise ValueError('Measurement instrument must be an object')
+                interval = append_measurement(qubits, [destination], instrument, row.get('duration_ns'))
+                clock += interval
+                frame -= 2*math.pi*interval*frequencies
+                continue
+            if any(q == qubits[0] or b == destination for q, b in measurement):
+                emit_measurement()
             measurement.append((qubits[0], destination))
             continue
         if gate == 'delay':
-            duration = _real(row.get('duration_ns'), 'delay duration', 0., 20000.)
+            duration = _real(row.get('duration_ns'), 'delay duration', 0., 100000.)
             if duration:
                 ops.append({'op': 'wait', 'duration_ns': duration})
                 clock += duration
@@ -210,10 +251,7 @@ def compile_gates(template, library, instructions, *, initial_bits=None):
         angle = math.remainder(-phase, 2 * math.pi)
         if abs(angle) > 1e-13:
             ops.append({'op': 'virtual_z', 'qubit': q, 'angle_rad': angle})
-    if measurement:
-        qs, destinations = map(list, zip(*measurement))
-        ops.append({'op': 'measure', 'key': 'bits:' + ','.join(destinations), 'qubits': qs,
-                    'instrument': {'model': 'ideal_projective', 'basis': 'dressed_computational'}})
+    emit_measurement()
     if not ops:
         ops.append({'op': 'wait', 'duration_ns': 0.})
     if len(ops) > MAX_PROGRAM_OPERATIONS:
@@ -221,10 +259,10 @@ def compile_gates(template, library, instructions, *, initial_bits=None):
     request.pop('schedule', None)
     request['measurement'] = None
     request['calibration'] = None
-    request['program'] = {'operations': ops}
+    request['program'] = {**gate_program_context(request), 'operations': ops}
     request['metrics'] = None
     request['purpose'] = 'Compiled coherent gates with bound constituent pulse calibrations'
-    if initial_bits is None and not measurement:
+    if initial_bits is None and not measured_keys and 'shots' not in request:
         request['initial']['labels'] = list(computational)
         request['metrics'] = {'target_unitary': {'real': U.real.tolist(), 'imag': U.imag.tolist()},
                               'output_phases_rad': [0.] * len(labels)}

@@ -18,3 +18,6 @@ recursive-include reproducibility/mesh-ladder/refined-axes *.csv *.json
 recursive-include reproducibility/mesh-ladder/refined-island-box *.csv *.json
 recursive-include reproducibility/mesh-ladder/refined-extrapolation *.csv *.json
 recursive-include reproducibility/mesh-ladder/refined-order *.csv *.json
+
+include reproducibility/backend-decay/compare.py
+include reproducibility/rotating-frame/compare.py reproducibility/rotating-frame/comparison.json

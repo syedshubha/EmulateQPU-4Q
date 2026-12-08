@@ -89,3 +89,17 @@ model. Applying them to a charge Hamiltonian requires a separate calibrated
 modal projection, port-to-chip drive calibration, and frequency-dependent
 phase convention. The current pulse engine's electrostatic terminal
 coefficients use their existing voltage-to-charge path.
+
+## Bind the reduced voltages to a pulse experiment
+
+Use a modal projection measured or modeled at the same bias and reference plane. In the projection JSON, `modal_projection` maps every circuit mode to a dictionary of real, signed weights indexed by junction label from the report. An empty dictionary gives zero coupling. Use `phasor_sign` equal to 1 for voltage phasors defined with positive exponential time dependence and −1 for the conjugate convention. Identify the calibration or calculation in `projection_reference`.
+
+```sh
+python -m emulateqpu.fullwave from-extraction reduced/ experiment/ \
+  --drive-transfer drive/fine-report/drive-transfer.json \
+  --drive-projection modal-projection.json
+```
+
+The importer matches the geometry identity, checks the report's mesh, solver receipt and voltage table provenance fields, and records file hashes for the supplied projection and report. Each pulse's `amplitude_uV` is incident peak voltage at the named source port. Absolute junction voltages enter the transformation. The simulator linearly interpolates their projected real and imaginary parts at the carrier frequency, applies the resulting gain and phase independently to each charge mode, and rejects out-of-band frequencies. This carrier approximation assumes the response varies little across the envelope bandwidth.
+
+Field-extracted electrostatic feedline coefficients also appear in `cell.drive_lines` where the corresponding equipotential terminal exists. To supply a frequency-resolved readout-to-charge calibration, add `--readout-drive-transfer readout-voltage.json`. Specify schema `emulateqpu.readout-drive-transfer.v1`, the matching `design_sha256`, ordered `mode_labels`, `phasor_sign`, a source `reference`, and `ports`. Each named input port, output port or feedline maps to a table with `frequencies_GHz`, `real`, and `imag`. Both coefficient arrays have shape (frequencies, circuit modes). With this explicit port drive, `amplitude_uV` means peak voltage at the calibration reference plane. A resonator population drive uses different units and must be calibrated separately.

@@ -31,15 +31,16 @@ def commanded_flux(t, amplitude, command_duration, *, idle=0., rise_fraction=.2)
     return idle+amplitude*value
 
 
-def delivered_flux(t, amplitude, duration, *, idle=0., tau_ns=1., gain=.98, settling=5., rise_fraction=.5):
+def delivered_flux(t, amplitude, duration, *, idle=0., tau_ns=1., gain=.98, settling=5., rise_fraction=.5,
+                   command_tail_ns=None):
     """Causal first-order low-pass response to a finite-slope excursion (assumed line)."""
-    t = np.asarray(t, float); command_duration = duration-tau_ns*settling
+    t = np.asarray(t, float); command_duration = duration-(tau_ns*settling if command_tail_ns is None else command_tail_ns)
     if command_duration <= 0: raise ValueError('No positive commanded pulse interval remains')
     if tau_ns == 0: return commanded_flux(t, gain*amplitude, command_duration, idle=idle, rise_fraction=rise_fraction)
     rise = command_duration*rise_fraction; hold = command_duration-2*rise; w = np.pi/rise
     def segment(u, x0, c0, c1, frequency):
         decay = np.exp(-u/tau_ns); a = frequency*tau_ns
-        return x0*decay+gain*(c0*(1-decay)+c1*(np.cos(frequency*u)+a*np.sin(frequency*u)-decay)/(1+a*a))
+        return x0*decay+gain*(c0*(-np.expm1(-u/tau_ns))+c1*(np.cos(frequency*u)+a*np.sin(frequency*u)-decay)/(1+a*a))
     xrise = segment(rise, 0., amplitude/2, -amplitude/2, w)
     xhold = segment(hold, xrise, amplitude, 0., 0.)
     xfall = segment(rise, xhold, amplitude/2, amplitude/2, w)

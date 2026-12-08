@@ -82,7 +82,7 @@ A chain request can carry the following optional `noise` object.
 
 ```json
 {
-  "model": "local_markov_trajectories",
+  "model": "dressed_markov_trajectories",
   "trajectories": 32,
   "modes": {
     "q0": {
@@ -96,7 +96,34 @@ A chain request can carry the following optional `noise` object.
 }
 ```
 
-`T1_ns` is the population time constant of the isolated 0–1 pair. Its upward and downward rates add to `1/T1_ns`, and their ratio gives the declared steady-state excited population. Higher adjacent transitions use oscillator matrix-element scaling and detailed balance at the idle local energy gaps. `T2_ns` sets the intrinsic 0–1 pure dephasing rate to `1/T2_ns - 1/(2*T1_ns)` above lifetimes already specified. Heating into higher levels and additional defect or flux baths contribute separately. A defect adds weak-coupling Lorentzian relaxation at each fixed idle transition frequency. Its linewidth is the full width at half maximum. The SQUID white-flux term uses the instantaneous first derivative of the Hamiltonian and vanishes to first order at a flux sweet spot. These models use local idle-basis jumps projected into the retained space and require a basis ladder if excitation truncation can suppress thermal transitions. Low-frequency drift, `1/f` noise and coherent defect dynamics require different models.
+`T1_ns` is the population time constant of the isolated 0–1 pair. Its upward and downward rates add to `1/T1_ns`, and their ratio gives the declared steady-state excited population. The default `dressed_markov_trajectories` model diagonalizes the idle coupled Hamiltonian. For each local adjacent-level dipole it keeps the matrix elements leading to lower energy, with an independent reverse jump at finite temperature. The flat bath has the isolated oscillator strength and the thermal rate ratio at each coupled transition frequency. A weak defect adds a Lorentzian downward rate at that frequency. Its linewidth is the full width at half maximum. Transitions from the same dipole contribute coherently to one jump in each direction. This broadband approximation leaves the zero-temperature T1 ground state stationary. During a pulse the bath basis remains fixed at the idle working point. The dressed eigensystem and matrix transforms contribute quadratic storage to the plan. The explicit `local_markov_trajectories` model preserves the prior local-level jumps for replay. [Dissipation in coupled circuit QED](https://arxiv.org/abs/1107.3990)
+
+`T2_ns` sets the intrinsic 0–1 pure-dephasing rate to `1/T2_ns - 1/(2*T1_ns)` above the declared T1 contribution. For the dressed bath the level-number operator retains its zero-frequency part. White flux noise uses the instantaneous first derivative of the Hamiltonian. Thermal excitation, defects and flux noise contribute separately.
+
+#### Slow drift across acquisitions
+
+Add a top-level `drift` object to a request. This example defines an RMS qubit shift of 1 MHz and a coupler offset of 0.0001 flux quanta. The sampling interval is 10 ms. Each job holds its physical parameters fixed during the complete program.
+
+```json
+{
+  "model": "band_limited_1_over_f",
+  "scope": "job",
+  "seed": 73,
+  "frequency_band_Hz": [0.001, 10],
+  "interval_s": 0.01,
+  "start_index": 0,
+  "rms": {
+    "qubit_frequency_GHz": {"q0": 0.001},
+    "coupler_flux_Phi0": {"c01": 0.0001},
+    "drive_gain_fraction": {"q0": 0.004},
+    "drive_phase_rad": {"q0": 0.01}
+  }
+}
+```
+
+Increase `start_index` across jobs and keep the drift seed fixed to sample one continuous process. A finite-shot request can set `scope` to `shot` to advance the index for each shot. Each source has independent Gaussian sine and cosine quadratures with equal power per logarithmic frequency bin. The finite series approximates 1/f within the declared band. `tones` defaults to 64, and the upper cutoff must respect the acquisition Nyquist limit. The declared RMS is an ensemble standard deviation.
+
+The frequency offset shifts the isolated transmon's 0–1 frequency at fixed charging energy. The coupler retains its maximum Josephson energy as its flux bias changes. Gain and phase act on the transmitted waveforms. `readout_phase_rad` uses the QND channel name or persistent resonator name and rotates its incident tone. Supply a fixed classifier angle and threshold to emulate a classifier frozen at calibration. `defect_frequency_GHz` uses the mode label and zero-based position in its noise defect list, for example `{"q0:0": 0.0002}`. Job results expose `drift.offsets`; shot results expose `sampling.drift`. Each entry includes the physical acquisition time, seed, offsets and realized request hash. `emulateqpu.drift.realize_drift(request, index=i)` returns that concrete input and realization for independent replay.
 
 The trajectories evolve through waits, pulses, feedback latency and the interval before the endpoint measurement. Each shot of a multi-input process shares its jumps across all input columns. A finite trajectory ensemble estimates the channel with sampling error and preserves its trace in expectation for each input. A checkpoint rebuilds the same noise stream from the request seed and compiled stage index. To use the Slurm array, create tasks with identical device, program, and bath parameters and a distinct top-level `seed` for each task. Pool unconditional populations and process metrics with weights proportional to each task's initial trajectory count. For a classified measurement, pool each record's probability and its unnormalized conditional state before renormalizing. Use variability across independent seeds to assess sampling error.
 
@@ -227,3 +254,9 @@ memory, and numerical agreement as the cutoff increases. For example, the
 uncapped three-level model with four data qubits and three couplers has 2,187
 basis states. Two ideal full-register measurements with a reported leakage
 outcome have up to 289 outcome sequences, above the current 256-branch limit.
+
+### Numerical threads for a circuit task
+
+Set `resources.numerical_threads` to an integer from 1 through 256. The worker initializes OpenMP, OpenBLAS, MKL, BLIS and Accelerate thread-count environment variables before importing NumPy or SciPy. The direct Python API also applies `threadpoolctl` to supported libraries already loaded in the process. Run through the CLI worker for libraries that read their limits only at startup. Threaded dense eigensolvers and matrix products can use these cores. SciPy's sparse matrix kernels and the DOP853 time steps retain their existing execution model.
+
+A study can use different thread counts across tasks. The study plan records the largest per-worker request, and each task plan and receipt records its own count. When rendering a Slurm study, set `cpus_per_task` to at least the largest requested thread count.

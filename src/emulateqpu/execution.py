@@ -115,7 +115,7 @@ def plan_study(request_or_study: Study | dict[str, Any] | str | Path, *, backend
         memory_limit_bytes = min(memory_limit_bytes, profile_limit_bytes) if memory_limit_bytes is not None else profile_limit_bytes
     return {"schema": "emulateqpu.execution_plan.v1", "study": study,
             "study_sha256": digest(study), "backend": backend, "workers": workers,
-            "numerical_threads_per_worker": 1, "task_count": len(plans),
+            "numerical_threads_per_worker": max(t["request"]["resources"].get("numerical_threads", 1) for t in study["tasks"]), "task_count": len(plans),
             "task_plans": plans, "per_task_estimated_peak_bytes": per_worker,
             "coordinator_memory_bytes": coordinator_memory_bytes,
             "aggregate_estimated_peak_bytes": aggregate,
@@ -143,7 +143,7 @@ def prepare_run(request_or_study, output, *, backend=None, workers=1,
     manifest = {"schema": RUN_SCHEMA, "created_utc": _now(), "study_sha256": plan["study_sha256"],
                 "plan_sha256": digest(plan),
                 "backend": plan["backend"], "workers": workers, "max_retries": max_retries,
-                "tasks": tasks, "numerical_threads_per_worker": 1,
+                "tasks": tasks, "numerical_threads_per_worker": plan["numerical_threads_per_worker"],
                 "execution_scope": "independent tasks; each SciPy solver remains single process"}
     atomic_json(root / "run.json", manifest)
     return root
@@ -228,7 +228,7 @@ def _worker(request_file, output, receipt_file, task_id, request_sha256, seed, *
     """Entry used by controlled subprocesses; imports physics only here."""
     receipt = {"schema": "emulateqpu.task_attempt.v1", "task_id": task_id,
                "request_sha256": request_sha256, "seed": seed, "started_utc": _now(),
-               "status": "RUNNING", "numerical_threads": 1}
+               "status": "RUNNING"}
     started = time.monotonic()
     try:
         if deadline is not None and started >= deadline:
@@ -236,6 +236,7 @@ def _worker(request_file, output, receipt_file, task_id, request_sha256, seed, *
         request = _read(request_file)
         if digest(request) != request_sha256:
             raise ValueError("Task request bytes changed")
+        receipt["numerical_threads"] = request["resources"].get("numerical_threads", 1)
         from .api import _run_request
         # Task seed was assigned before its immutable request hash was computed.
         _run_request(request, output, deadline=deadline, resume_from=resume_from)
@@ -357,7 +358,7 @@ def _execute_task(root, manifest, study, index, *, retry):
         atomic_json(receipt_path, {"schema": "emulateqpu.task_attempt.v1", "status": "RUNNING", **identity,
                                    "started_utc": _now()})
         environment = dict(os.environ)
-        environment.update({name: "1" for name in THREAD_VARIABLES})
+        environment.update(dict.fromkeys(THREAD_VARIABLES, str(task["request"]["resources"].get("numerical_threads", 1))))
         environment["PYTHONHASHSEED"] = str(identity["seed"])
         environment["EMULATEQPU_TASK_SEED"] = str(identity["seed"])
         cmd = [sys.executable, "-m", "emulateqpu.execution", "--worker", str(request_file),

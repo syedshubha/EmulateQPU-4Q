@@ -30,16 +30,17 @@ MAX_JOINT_DIMENSION = 256
 MAX_POLES = 4
 MAX_POLE_LEVELS = 32
 COHERENT_DRESSED = 'coherent_dressed'
+FOCK_TRAJECTORY = 'fock_trajectory'
 DEFAULT_PROJECTION_AMPLITUDE = 1e-3
 
 
 def validate_config(cell, dimensions, spec):
     """Normalize a readout-memory specification without allocating a circuit."""
     if not isinstance(spec, dict) or set(spec) - {'poles', 'transitions', 'reference', 'representation',
-                                                  'projection_amplitude_tolerance', 'spectator_gates'}:
+                                                  'projection_amplitude_tolerance', 'spectator_gates', 'shared_feedline', 'step_ns'}:
         raise ValueError('Readout memory requires poles and optional transition and reference records')
     representation = spec.get('representation', 'fock_density')
-    if representation not in ('fock_density', COHERENT_DRESSED):
+    if representation not in ('fock_density', FOCK_TRAJECTORY, COHERENT_DRESSED):
         raise ValueError('Unknown persistent readout representation')
     coherent = representation == COHERENT_DRESSED
     if coherent and spec.get('transitions', []):
@@ -88,13 +89,34 @@ def validate_config(cell, dimensions, spec):
         pole_levels[name] = levels if not coherent else 1
         if not coherent:
             normalized[-1]['levels'] = levels
-    if prod(pole_levels.values()) > MAX_JOINT_DIMENSION:
+    if representation != FOCK_TRAJECTORY and prod(pole_levels.values()) > MAX_JOINT_DIMENSION:
         raise ValueError('Retained resonator basis alone exceeds the joint readout-memory dimension limit')
 
     from .readout_transitions import parse_transitions
 
     result = {'poles': normalized, 'representation': representation,
               'transitions': parse_transitions(spec.get('transitions', []), qubit_dims, pole_levels)}
+    if representation == FOCK_TRAJECTORY:
+        result['step_ns'] = _real(spec.get('step_ns', .02), 'trajectory timestep', 1e-6, 1.)
+    elif 'step_ns' in spec:
+        raise ValueError('Readout step_ns applies to finite-Fock trajectories')
+    if 'shared_feedline' in spec:
+        feed = spec['shared_feedline']
+        if coherent or not isinstance(feed, dict) or not feed or set(feed)-set(pole_levels):
+            raise ValueError('Shared loss requires named finite-Fock resonators')
+        if 'shared' in pole_levels:
+            raise ValueError('The output port name shared is reserved when declaring a shared feedline')
+        result['shared_feedline'] = {}
+        for pole in normalized:
+            if pole['name'] not in feed:
+                continue
+            port = feed[pole['name']]
+            if not isinstance(port, dict) or set(port)-{'rate_per_ns','phase_rad'}:
+                raise ValueError('Shared feedline entries declare a decay rate and optional phase')
+            result['shared_feedline'][pole['name']] = {
+                'rate_per_ns': _real(port.get('rate_per_ns'), 'feedline rate', 0., pole['energy_decay_per_ns']),
+                'phase_rad': _real(port.get('phase_rad', 0.), 'feedline phase'),
+            }
     if coherent:
         result['projection_amplitude_tolerance'] = _real(
             spec.get('projection_amplitude_tolerance', DEFAULT_PROJECTION_AMPLITUDE),
@@ -123,7 +145,7 @@ def validate_config(cell, dimensions, spec):
 def validate_spectator_schedule(cell, config, schedule):
     """Require declared spectator controls before testing their projected action."""
     drives = schedule.get('drives', [])
-    flux = schedule.get('flux', [])
+    flux = schedule.get('flux', []) or any(schedule.get('flux_line_state', {}).get('values_Phi0', ()))
     if not (drives or flux):
         return
     gates = config.get('spectator_gates')
@@ -139,6 +161,8 @@ def validate_spectator_schedule(cell, config, schedule):
             transfer = cell.get('drive_lines', {}).get(drive['line'])
             if transfer is None:
                 raise ValueError('Coherent spectator gate needs a bound physical voltage line')
+            from ..line_response import drive_coefficients
+            transfer = drive_coefficients(cell, drive['line'], drive['frequency_GHz'])
             strongest = max(range(len(transfer)), key=lambda i: abs(transfer[i]))
             target = drive.get('phase_reference', cell['mode_labels'][strongest])
         else:
@@ -212,7 +236,7 @@ class ReadoutMemory:
         self.photon_dims = tuple(pole['levels'] for pole in spec['poles'])
         self.photon_dimension = prod(self.photon_dims)
         self.dimension = self.qubit_dimension * self.photon_dimension
-        if self.dimension > MAX_JOINT_DIMENSION:
+        if spec['representation'] != FOCK_TRAJECTORY and self.dimension > MAX_JOINT_DIMENSION:
             raise ValueError(f'Readout memory joint basis exceeds {MAX_JOINT_DIMENSION} states')
         self.pole_labels = tuple(pole['name'] for pole in spec['poles'])
         self.photon_states = np.array(list(np.ndindex(self.photon_dims)))
@@ -225,6 +249,10 @@ class ReadoutMemory:
         chain_labels = model.cell['mode_labels']
         self._annihilation = {}
         jumps = []
+        self.output_ports = {}
+        self.frames_GHz = {}
+        feed = spec.get('shared_feedline')
+        shared = None
         for i, pole in enumerate(spec['poles']):
             qubit_shift = np.zeros(self.qubit_dimension)
             for qubit, values in pole['dispersive_shifts_MHz'].items():
@@ -237,8 +265,21 @@ class ReadoutMemory:
                 pole_operator = kron(pole_operator, factor, format='csr')
             ladder = kron(qubit_identity, pole_operator, format='csr')
             self._annihilation[pole['name']] = ladder, ladder.T.tocsr()
-            if pole['energy_decay_per_ns']:
-                jumps.append(sqrt(pole['energy_decay_per_ns']) * ladder)
+            name = pole['name']
+            self.frames_GHz[name] = spec['poles'][0]['frequency_GHz'] if feed else pole['frequency_GHz']
+            shifts += 1000*(pole['frequency_GHz']-self.frames_GHz[name])*self.photon_states[:, i][None, :]
+            port = (feed or {}).get(name, {})
+            shared_rate = port.get('rate_per_ns', 0.)
+            if shared_rate:
+                term = np.exp(1j*port['phase_rad'])*sqrt(shared_rate)*ladder
+                shared = term if shared is None else shared+term
+            residual = pole['energy_decay_per_ns']-shared_rate
+            if residual:
+                self.output_ports[name] = len(jumps)
+                jumps.append(sqrt(residual)*ladder)
+        if shared is not None:
+            self.output_ports['shared'] = len(jumps)
+            jumps.append(shared.tocsr())
 
         self._idle_h = 2 * pi * kron(model.H, photon_identity, format='csr') + diags(
             2 * pi * 1e-3 * shifts.ravel(), format='csr')
@@ -265,6 +306,8 @@ class ReadoutMemory:
                 else:
                     self._flux_jumps.append((channel.flux_mode, op, (op.T.conj() @ op).tocsr()))
         self._jumps = tuple(jumps)
+        self._port_losses = {name:(jumps[index].conj().T @ jumps[index]).tocsr()
+                             for name, index in self.output_ports.items()} if feed else {}
         self._loss = sum((op.T.conj() @ op for op in jumps),
                          start=diags(np.zeros(self.dimension), format='csr')).tocsr()
 
@@ -332,7 +375,7 @@ class ReadoutMemory:
         start_diagonal = rho.diagonal().real / mass if mass else np.zeros(self.dimension)
         max_mean = self.photon_vectors @ start_diagonal
         max_top = self.photon_boundary @ start_diagonal
-        integral = np.zeros(len(self._observables))
+        integral = np.zeros(len(self._observables)+len(self._port_losses))
         if mass and duration:
             rho, integral, max_mean, max_top, evaluations = self._integrate(
                 rho / mass, s, t0, drive_duration, tones, max_mean, max_top, rtol, atol)
@@ -357,9 +400,11 @@ class ReadoutMemory:
                              for label, config, value in zip(self.pole_labels, self.spec['poles'], integral[:n_poles],
                                                              strict=True)},
             measurement_transition_events=dict(zip(self._mist_names, integral[n_poles:n_tracked].tolist(), strict=True)),
-            cap_excluded_transition_exposure=dict(zip(self._mist_names, integral[n_tracked:].tolist(), strict=True)),
+            cap_excluded_transition_exposure=dict(zip(self._mist_names, integral[n_tracked:len(self._observables)].tolist(), strict=True)),
             elapsed_s=perf_counter() - wall_start,
         )
+        if self._port_losses:
+            evidence['emitted_photons'] = dict(zip(self._port_losses, integral[len(self._observables):].tolist(), strict=True))
         return rho, evidence
 
     def _integrate(self, rho, schedule, t0, drive_duration, tones, max_mean, max_top, rtol, atol):
@@ -375,13 +420,13 @@ class ReadoutMemory:
         if drive_duration:
             for tone in tones:
                 pole = pole_map[tone['resonator']]
-                detuning = tone['frequency_GHz'] - pole['frequency_GHz']
+                detuning = tone['frequency_GHz'] - self.frames_GHz[pole['name']]
                 scale = -sqrt(pole['input_decay_per_ns']) * tone['amplitude_sqrt_photons_per_ns']
                 if scale:
                     tone_terms.append((self._annihilation[pole['name']], 2 * pi * detuning,
                                        scale * np.exp(1j * tone['phase_rad'])))
         n_density = self.dimension**2
-        state = np.r_[rho.ravel(), np.zeros(len(self._observables), complex)]
+        state = np.r_[rho.ravel(), np.zeros(len(self._observables)+len(self._port_losses), complex)]
         edges = np.unique(np.r_[integration_boundaries(schedule), _flux_line_edges(prepared_flux), drive_duration])
         edges = edges[(edges >= 0.) & (edges <= schedule['duration_ns'])]
         evaluations = 0
@@ -412,7 +457,8 @@ class ReadoutMemory:
                     emitted = raise_ @ current - (lower @ current.T).T
                     absorbed = lower @ current - (raise_ @ current.T).T
                     change += force * emitted - force.conjugate() * absorbed
-                return np.r_[change.ravel(), self._observables @ diag]
+                port_rates = [op.multiply(current.T).sum().real for op in self._port_losses.values()]
+                return np.r_[change.ravel(), self._observables @ diag, port_rates]
 
             solver = DOP853(rhs, left, state, right, rtol=rtol, atol=atol, max_step=max_step)
             while solver.status == 'running':
@@ -436,4 +482,7 @@ def build_readout_memory(model, spec, noise=None):
         if noise is not None:
             raise ValueError('Coherent dressed readout does not support circuit noise')
         return CoherentReadout(model, config)
+    if config['representation'] == FOCK_TRAJECTORY:
+        from .readout_trajectory import ReadoutTrajectory
+        return ReadoutTrajectory(model, config, noise)
     return ReadoutMemory(model, config, noise)

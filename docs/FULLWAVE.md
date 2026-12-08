@@ -344,3 +344,26 @@ linear field model. Device-specific predictions for reset, gates, and
 mid-circuit measurement require the corresponding calibrated and held-out
 measurements. [Magnard et al., reset and leakage](https://doi.org/10.1103/PhysRevLett.121.060502) ·
 [Córcoles et al., hardware feedback experiments](https://arxiv.org/abs/2102.01682)
+
+## Rectangular data lattices
+
+`prepare-lattice` places one tunable coupler between each horizontally or
+vertically adjacent pair of data transmons. Each mode has two island terminals
+and a lumped junction sheet. The geometry supports GDS export, an electrostatic
+terminal solve and an unloaded eigenmode solve. It represents an assumed array
+of floating islands in a PEC enclosure. The dedicated/shared readout packages
+are separate chain designs.
+
+```sh
+python -m emulateqpu.fullwave prepare-lattice square --rows 2 --columns 2
+python -m emulateqpu.fullwave layout square-gds --design square/design.json
+python -m emulateqpu.fullwave solve square electrostatic --executable /path/to/palace
+python -m emulateqpu.fullwave bind-lattice square square-cell.json
+emulateqpu gates template --cell square-cell.json --excitation-cap 4 --output square-template.json
+```
+
+For the 2 × 2 layout there are four data modes, four couplers and sixteen
+electrostatic island terminals. The binding uses the solved capacitance matrix
+for every pair. The gate compiler uses the declared connectivity to identify
+the intended coupler for each CZ. Each discretization requires its own
+convergence check before interpreting the hardware parameters.

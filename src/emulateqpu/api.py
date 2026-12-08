@@ -44,14 +44,15 @@ def _encode_branches(branches):
     arrays={};meta=[]
     for i,b in enumerate(branches):
         for key in ('V','W','frame'): arrays[f'b{i}_{key}']=getattr(b,key)
-        meta.append({'record':b.record,'discarded_trace':b.discarded_trace,'log':b.log,'block':b.block})
+        meta.append({'record':b.record,'discarded_trace':b.discarded_trace,'log':b.log,'block':b.block,
+                     **({'flux_line_state':b.flux_line_state} if b.flux_line_state is not None else {})})
     return meta,arrays
 
 
 def _decode_branches(meta, arrays):
     from emulateqpu._engine.measurement import Branch
     return [Branch(m['record'],arrays[f'b{i}_V'].copy(),arrays[f'b{i}_W'].copy(),arrays[f'b{i}_frame'].copy(),
-                   m['discarded_trace'],m['log'],m['block']) for i,m in enumerate(meta)]
+                   m['discarded_trace'],m['log'],m['block'],m.get('flux_line_state')) for i,m in enumerate(meta)]
 
 
 def export_model(model, output):
@@ -160,7 +161,19 @@ def _summary(model, result, request):
             for B in process_blocks(b):
                 A=(Z*np.exp(-1j*(bits@b.frame)))[:,None]*(model.encoding.conj().T@B[:,order]);terms+=abs(np.trace(U.conj().T@A))**2+np.sum(abs(A)**2)
         metrics={'unconditional_gate_fidelity':float(terms/(d*(d+1))),'state_overlap':None,'unavailable_reason':None}
-    return {'branch_probabilities':probs,'measurement_records':result['records'],'input_trace':total,
+    tenant_data = {}
+    registers = request.get('program', {}).get('tenant_registers')
+    if registers:
+        from .tenants import tenant_measurements
+        from .tenant_observables import local_coherences, tenant_states
+        from collections import Counter
+        coherences = Counter()
+        for branch in result['branches']:
+            coherences.update(local_coherences(model, branch, registers))
+        tenant_data['tenant_states'] = tenant_states(registers, bare, coherences, total)
+        tenant_data['tenant_measurements'] = tenant_measurements(
+            registers, result['records'], probabilities=[p / total for p in probs])
+    return {**tenant_data, 'branch_probabilities':probs,'measurement_records':result['records'],'input_trace':total,
             'probability_total':result['probability_total'],'bare_level_populations':bare,
             'mean_bare_data_higher_level_population':bare_leak/total,
             'mean_dressed_computational_leakage':float((total-survival)/total) if full else None,
@@ -184,6 +197,8 @@ def _run_request(request, output, *, resume_from=None, stop_after_stages=None, d
     plan = _plan_validated_request(r)
     out = Path(output).expanduser().resolve()
     if out.exists(): raise ValueError('Use a fresh result directory')
+    if 'shots' in r and (resume_from is not None or stop_after_stages is not None):
+        raise ValueError('Operation-boundary checkpoints are available in exact mode; finite shots run as a batch')
     if r['engine']=='cavity':
         if resume_from is not None or stop_after_stages is not None: raise ValueError('Cavity resume is not supported')
         from .cavity import run_request as run_cavity
@@ -205,11 +220,15 @@ def _run_request(request, output, *, resume_from=None, stop_after_stages=None, d
     out.mkdir(parents=True)
     atomic_json(out/'request.json',r);atomic_json(out/'plan.json',plan)
     identity=digest(r)
+    job_drift = None
+    if r.get('drift', {}).get('scope') == 'job':
+        from .drift import realize_drift
+        r, job_drift = realize_drift(r)
     def checkpoint(state):
         _save_checkpoint(out,state,identity)
         if time.monotonic()>=deadline:
             raise WallTimeLimitError('Wall budget reached at operation boundary; checkpoint preserved')
-    with threadpool_limits(limits=1):
+    with threadpool_limits(limits=r['resources']['numerical_threads']):
         m=r['model']
         resume=None
         if resume_from is not None:
@@ -227,6 +246,17 @@ def _run_request(request, output, *, resume_from=None, stop_after_stages=None, d
         export_model(model,out)
         labels=encoding_labels(model);V=model.encoding[:,[labels.index(x) for x in r['initial']['labels']]]
         if time.monotonic()>=deadline: raise WallTimeLimitError('Wall budget reached before propagation')
+        if 'shots' in r:
+            from .sampling import run_sampled_request
+            public = run_sampled_request(r, out, model, plan, deadline)
+            if job_drift is not None:
+                public.update(drift=job_drift, request_sha256=identity, input_sha256=identity)
+            if registers := r.get('program', {}).get('tenant_registers'):
+                from .tenants import tenant_measurements
+                sample = public['sampling']
+                public['summary']['tenant_measurements'] = tenant_measurements(registers, sample['records'], iq=sample['iq'])
+            atomic_json(out/'result.json', public)
+            return public
         result=run_program(model,_program(r),process_inputs=V,checkpoint_callback=checkpoint,
                            resume_state=resume,stop_after_stages=stop_after_stages,
                            noise=r.get('noise'),noise_seed=r.get('seed',0))
@@ -282,6 +312,8 @@ def _run_request(request, output, *, resume_from=None, stop_after_stages=None, d
             'scientific_qualification':{'calibrated':r.get('calibration') is not None,'numerical_convergence':False,
                 'physical_validation':False,'scope':'Completed finite-model calculation; no automatic physical or convergence qualification'},
             'payload_sha256':{name:file_hash(out/name) for name in ('request.json','plan.json','model.json','model.npz','states.npz')}}
+    if any('rotating-wave' in event.get('engine','') for group in operation_checks for event in group):
+        public['approximations'][2] = 'Single-carrier excitation-number rotating-wave approximation on selected stages'
     if joint_readout:
         joint_meta, joint_arrays = _encode_branches(result['joint_branches'])
         joint_payload = 'readout_states.npz'
@@ -295,7 +327,7 @@ def _run_request(request, output, *, resume_from=None, stop_after_stages=None, d
         public['backend'] = 'chain-scipy-joint-readout-density'
         public['approximations'][-1] = 'Persistent finite-Fock dispersive resonators with Markov loss and optional photon-dependent transitions'
         if r.get('noise') is not None:
-            public['noise'] = {'model': 'deterministic_local_markov', 'modes': r['noise'].get('modes', {}),
+            public['noise'] = {'model': 'deterministic_'+r['noise']['model'].removesuffix('_trajectories'), 'modes': r['noise'].get('modes', {}),
                                'flux_noise_Phi0_sqrt_ns': r['noise'].get('flux_noise_Phi0_sqrt_ns', {})}
     elif 'coherent_readout_state' in result:
         payload = 'readout_states.npz'
@@ -314,7 +346,10 @@ def _run_request(request, output, *, resume_from=None, stop_after_stages=None, d
             public['approximations'].append('Projected spectator microwaves and conditional classical Stark shifts')
     elif r.get('noise') is not None:
         public['noise']={**r['noise'],'trajectories':r['noise'].get('trajectories',1),'seed':r.get('seed',0)}
-        public['approximations'].append('Stochastic local Markov baths; channel trace preservation holds in the ensemble')
+        basis = 'dressed' if r['noise']['model'] == 'dressed_markov_trajectories' else 'local'
+        public['approximations'].append(f'Stochastic {basis} Markov baths with ensemble trace preservation')
+    if job_drift is not None:
+        public['drift'] = job_drift
     atomic_json(out/'result.json',public);return public
 
 

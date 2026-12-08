@@ -46,6 +46,8 @@ def _carrier_work(operations: list[dict[str, Any]], *, local_caps: bool = True) 
             continue
         if schedule is None or not (schedule.get('drives') or schedule.get('flux')):
             continue
+        if schedule.get('frame') == 'rotating_wave':
+            continue
         duration = float(schedule['duration_ns'])
         carrier = max((float(pulse['frequency_GHz']) for pulse in schedule.get('drives', [])), default=0.)
         # The carrier-resolved chain engine caps steps at 1/(16*f). A floor
@@ -79,14 +81,26 @@ def _carrier_work(operations: list[dict[str, Any]], *, local_caps: bool = True) 
     return work
 
 
+def _drive_operator_count(cell, schedule):
+    distinct = set()
+    for pulse in schedule.get('drives', ()):
+        if 'line' in pulse:
+            name = pulse['line']
+            frequency = pulse['frequency_GHz'] if isinstance(cell['drive_lines'][name], dict) else None
+            distinct.add((name, frequency))
+    return sum(2 if frequency is not None else 1 for _, frequency in distinct)
+
+
 def _drive_windows(schedule, cell=None):
     duration = schedule['duration_ns']
     windows = []
     for pulse in schedule.get('drives', []):
         if not pulse.get('amplitude_GHz', pulse.get('amplitude_uV')):
             continue
-        if cell is not None and 'line' in pulse and not any(cell['drive_lines'][pulse['line']]):
-            continue
+        if cell is not None and 'line' in pulse:
+            from .line_response import drive_coefficients
+            if not any(drive_coefficients(cell, pulse['line'], pulse['frequency_GHz'])):
+                continue
         start = pulse.get('start_ns', 0.)
         windows.append((start, start+pulse.get('duration_ns', duration-start), pulse['frequency_GHz']))
     return windows
@@ -142,6 +156,7 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
         if r.get('measurement') is not None: operations=[*operations,{'op':'measure',**r['measurement']}]
         readout = r.get('program', {}).get('readout_memory')
         coherent_readout = False
+        trajectory_readout = readout is not None and readout.get('representation') == 'fock_trajectory'
         readout_columns = enc_columns
         photon_dimension = 1
         if readout is not None:
@@ -155,7 +170,7 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
             elif not coherent_readout:
                 photon_dimension = math.prod(pole['levels'] for pole in readout['poles'])
                 joint_dimension = D*photon_dimension
-                if joint_dimension > MAX_JOINT_DIMENSION:
+                if not trajectory_readout and joint_dimension > MAX_JOINT_DIMENSION:
                     raise ValueError(f'Joint circuit and readout basis dimension {joint_dimension} exceeds {MAX_JOINT_DIMENSION}')
             counts['cavity'] = len(readout['poles'])
         branches=1; qnd_response_workspace=0
@@ -183,6 +198,8 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
                         quadrature=order
                     response_bytes=256*response_labels**2+64*response_labels*len(channels)*quadrature
                     qnd_response_workspace+=response_bytes
+                if 'shots' in r:
+                    continue
                 if inst.get('model','ideal_projective')=='ideal_projective':
                     branches*=math.prod(dims[labels.index(q)] for q in op['qubits']) if inst.get('resolution')=='all_levels' else 2**nq+1
                 elif inst.get('model')=='dispersive_qnd_heterodyne' and inst.get('outcome','classified')=='classified':
@@ -201,7 +218,7 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
         trajectories = noise.get('trajectories', 1) if noise is not None and readout is None else 1
         factors=columns*trajectories;maximum_factors=factors
         for op in operations:
-            if op.get('op')=='measure' and op.get('instrument',{}).get('model')=='dispersive_qnd_heterodyne': factors*=D
+            if 'shots' not in r and op.get('op')=='measure' and op.get('instrument',{}).get('model')=='dispersive_qnd_heterodyne': factors*=D
             if op.get('op')=='reset':
                 reset_kind=op.get('model')
                 if reset_kind not in ('local_replacement','fixed_state_replacement'): raise ValueError('Unsupported reset model')
@@ -233,6 +250,12 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
                 # Include the augmented eigenvectors, candidate storage for
                 # their sparse assignment, and the projected controls.
                 readout_workspace+=192*D*readout_columns+16*branches*control_count*readout_columns**2
+        elif trajectory_readout:
+            # Joint Hamiltonian, circuit controls, sparse loss operators, and exponential workspace.
+            nnz_joint = photon_dimension*nnz_bound + joint_dimension*(8+2*counts['cavity']**2)
+            jump_count = len(readout.get('transitions', [])) + len((r.get('noise') or {}).get('modes', {}))*3
+            readout_workspace = 160*nnz_joint + joint_dimension*(512+64*jump_count)
+            branch_state = max(branch_state, 4*16*(joint_dimension+photon_dimension**2))
         elif readout is not None:
             density_bytes=16*joint_dimension**2
             branch_state=max(branch_state, branches*4*density_bytes)
@@ -276,12 +299,36 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
             lifetime_terms = sum(2*dims[labels.index(label)]+1 for label in noise.get('modes', {}))
             flux_terms = sum(2*dims[labels.index(label)]**2 for label in noise.get('flux_noise_Phi0_sqrt_ns', {}))
             noisy_operators = 32*D*(1+lifetime_terms+flux_terms)
+            from ._engine.noise import DRESSED_NOISE_MODEL
+
+            if noise.get('model', DRESSED_NOISE_MODEL) == DRESSED_NOISE_MODEL and noise.get('modes'):
+                # Dense eigensystem, dipole transforms, jump and loss buffers.
+                noisy_operators += D*D*(128+16*lifetime_terms)
+                if readout is not None and not coherent_readout:
+                    noisy_operators += 32*D*D*photon_dimension*(1+lifetime_terms)
         line_operators = 0
         if readout is None or coherent_readout:
-            n_lines = max((len({pulse['line'] for pulse in s.get('drives', ()) if 'line' in pulse})
-                           for s in schedules if s is not None), default=0)
+            n_lines = max((_drive_operator_count(c, s) for s in schedules if s is not None), default=0)
             line_operators = 16*D*(sum(dims)+1)*n_lines
-        workspace=(24*state+max(dense_encoding,idle_spectral)+branch_state+qnd_response_workspace
+        rotating = [s for s in schedules if s and s.get('frame') == 'rotating_wave']
+        if rotating and (noise is not None or readout is not None):
+            raise ValueError('Rotating-wave propagation requires a closed circuit without readout memory')
+        rotating_workspace = 0
+        if rotating:
+            controls = max(_drive_operator_count(c, s)+len({d['mode'] for d in s['drives'] if 'mode' in d})
+                           for s in rotating)
+            # A raising matrix has at most D^2/4 entries (even-to-odd pairs).
+            # Count two sets during cache replacement, their adjoints, the dressed
+            # bases, dense basis transformation scratch, and sparse exponential work.
+            rotating_workspace = 5*operator + (88+12*controls)*D*D
+            if any(s.get('cache_propagator') for s in rotating):
+                # Previous spectrum and complex Hermitian LAPACK input/output buffers.
+                rotating_workspace += 64*D*D
+            if D > DENSE_ENCODING_LIMIT:
+                # Large idle Krylov/Ritz caches can persist across a rotating stage.
+                rotating_workspace += idle_spectral
+        # Encoding and rotating-wave diagonalizations occupy different stages.
+        workspace=(24*state+max(dense_encoding,idle_spectral,rotating_workspace)+branch_state+qnd_response_workspace
                    +solver_history+noisy_operators+readout_workspace+idle_sparse+line_operators)
         checkpoint_count=len(operations)+sum(op.get('condition') is not None for op in operations)
         request_json_bytes=len(json.dumps(r,allow_nan=False).encode())
@@ -291,10 +338,44 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
         # separate per-stage allowance covers growing traces and record logs;
         # this remains an estimate, not a filesystem quota guarantee.
         metadata_allowance=(checkpoint_count+3)*request_json_bytes+checkpoint_count*65536
+        tenant_registers = r.get('program', {}).get('tenant_registers', {})
+        if tenant_registers:
+            metadata_allowance += branches*(1024 + 4*len(json.dumps(tenant_registers)))
         output=16*D*columns*r['solver']['samples']+branch_state+model_export+checkpoint_payload+metadata_allowance
         if coherent_readout:
             output+=branches*coherent_branch+(checkpoint_count+1)*coherent_payload
-        peak=128*1024**2+operator+encoding+state+workspace+output
+        if 'shots' in r:
+            # Sequential shots retain compact records plus optional state payloads on disk.
+            # No operation checkpoints or exact branch tree are stored in this mode.
+            checkpoint_count = checkpoint_payload = 0
+            event_size = sum(512 + 256*len(op.get('qubits', ())) + 16*len(json.dumps(op.get('key', '')))
+                             for op in operations if op['op'] == 'measure')
+            if tenant_registers:
+                # Also retain the local marginals, IQ, and shot-aligned empty rows.
+                event_size = 2*event_size + 256*len(tenant_registers)
+            if r.get('drift', {}).get('scope') == 'shot':
+                event_size += 8192 + 4*request_json_bytes
+            region_size = len(json.dumps(r.get('program', {}).get('regions', {})))
+            event_size += sum(8192 + 256*len(dims)**2 + 128*enc_columns + 8*region_size
+                              + 4*len(json.dumps(op.get('label', '')))
+                              for op in operations if op['op'] == 'observe')
+            if readout:
+                event_size += 512 + 8*len(json.dumps(readout))
+            from ._engine.flux_memory import inventory
+            event_size += 64*len(inventory(c))
+            metadata_allowance = 65536 + 8*request_json_bytes + r['shots']*(event_size+1024)
+            shot_state_bytes = (factor_bytes if readout is None else
+                                16*(D*readout_columns + readout_columns**2) if coherent_readout else 16*(2*D**2))
+            if trajectory_readout:
+                shot_state_bytes = 16*(joint_dimension + photon_dimension**2)
+            output = model_export + metadata_allowance
+            if 'states' in r['observables']:
+                output += r['shots']*(shot_state_bytes+2048)
+        peak=128*1024**2+operator+encoding+state+workspace+(metadata_allowance*4 if 'shots' in r else output)
+        if r.get('drift', {}).get('scope') == 'shot':
+            # The nominal export stays live while the next realization is built.
+            peak += 2*(operator+encoding+noisy_operators+qnd_response_workspace+readout_workspace)
+
         estimates={'state_block_bytes':state,'encoding_bytes':encoding,'operators_bytes':operator,
                    'solver_workspace_bytes':workspace,'qnd_response_workspace_bytes':qnd_response_workspace,'output_bytes':output,
                    'dense_density_bytes':16*D*D,'dense_process_bytes':16*D**4,
@@ -303,8 +384,11 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
                    'branch_factor_columns_upper_bound':maximum_factors,'operator_nnz_upper_estimate':nnz_bound,
                    'idle_spectral_workspace_bytes':idle_spectral,'idle_sparse_workspace_bytes':idle_sparse,
                    'propagated_samples_workspace_bytes':solver_history,
-                   'compiled_drive_operator_bytes':line_operators,
+                   'compiled_drive_operator_bytes':line_operators,'rotating_workspace_bytes':rotating_workspace,
                    'trajectory_replicates':trajectories,'bath_operators_bytes':noisy_operators,'saved_samples':r['solver']['samples']}
+        if 'shots' in r:
+            estimates['shots'] = r['shots']
+            estimates['shot_state_bytes'] = shot_state_bytes
         if coherent_readout:
             estimates.update(readout_dressed_states=readout_columns, readout_workspace_bytes=readout_workspace)
         elif readout is not None:
@@ -318,7 +402,7 @@ def _plan_validated_request(r: dict[str, Any], profile: dict[str, Any] | None = 
         raise ValueError('Aggregate worker memory exceeds profile budget')
     return {'schema':'emulateqpu.plan.v1','request_sha256':digest(r),'engine':r['engine'],
             'dimension':int(D),'local_dimensions':dims,'mode_counts':counts,
-            'state_columns':columns,'branches_upper_bound':branches,'workers':workers,'numerical_threads':1,
+            'state_columns':columns,'branches_upper_bound':branches,'workers':workers,'numerical_threads':r['resources']['numerical_threads'],
             'estimated_peak_memory_bytes':per,'per_worker_memory_bytes':per,'aggregate_memory_bytes':aggregate,
             'wall_time_s':r['resources']['wall_time_s'],'memory_budget_bytes':budget,'estimates':estimates,
             'carrier_work':carrier_work,

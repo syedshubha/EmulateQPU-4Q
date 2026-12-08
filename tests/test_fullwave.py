@@ -240,6 +240,43 @@ class FullwaveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "integrity mismatch"):
             response.load_model(artifact)
 
+    def test_cli_binds_absolute_drive_and_readout_port_tables(self):
+        from emulateqpu.fullwave.drive_transfer import DRIVE_TRANSFER_SCHEMA
+
+        self.design, _ = design.four_qubit_design(readout_topology='shared')
+        coarse, fine, overlap, _, _ = self._inputs()
+        artifact = self.root/'rf-artifact'
+        self.assertTrue(reduction.qualify_reduction(coarse, fine, overlap, artifact, synthetic=True)['passed'])
+        labels = list(design.MODE_ORDER)
+        source = 'drive_q0'
+        readout = self.design['readout_channels'][0]['input_port']
+        provenance = dict.fromkeys(('field_inputs_sha256', 'mesh_sha256', 'config_sha256', 'receipt_sha256'), 'a'*64)
+        provenance['native_output_sha256'] = {'port-V.csv': 'b'*64}
+        report = {'schema': DRIVE_TRANSFER_SCHEMA, 'design_sha256': digest(self.design), 'xy_ports': [{'label':source}],
+                  'junction_branches': [{'label': 'oriented_jj'}], 'frequencies_GHz':[4.4], 'provenance': provenance,
+                  'junction_voltage_per_incident_xy_voltage': {'real': [[[.5]]], 'imag': [[[-.2]]]}}
+        projection = {'modal_projection':{name: {'oriented_jj': -.25} if name == 'q0' else {} for name in labels},
+                      'phasor_sign': -1, 'projection_reference':'synthetic finite-circuit projection'}
+        measured = {'schema':'emulateqpu.readout-drive-transfer.v1', 'design_sha256': digest(self.design),
+                    'mode_labels': labels, 'phasor_sign':1, 'reference':'synthetic voltages at the input port',
+                    'ports': {readout: {'frequencies_GHz':[4.4], 'real':[[0.]*len(labels)], 'imag':[[.1]*len(labels)]}}}
+        paths = [self.root/name for name in ('xy.json', 'projection.json', 'readout.json')]
+        for path, data in zip(paths, (report, projection, measured), strict=True):
+            atomic_json(path, data)
+        output = self.root/'rf-experiment'
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(['from-extraction', str(artifact), str(output), '--allow-synthetic',
+                                   '--drive-transfer',str(paths[0]), '--drive-projection',str(paths[1]),
+                                   '--readout-drive-transfer',str(paths[2])]), 0)
+        device = read_json(output/'experiment.json')['device']
+        lines = device['cell']['drive_lines']
+        self.assertAlmostEqual(lines[source]['real'][0][0], -.125)
+        self.assertAlmostEqual(lines[source]['imag'][0][0], -.05)
+        self.assertEqual(lines[readout], measured['ports'][readout])
+        hashes = device['extraction_identity']['files_sha256']
+        for name, path in zip(('drive-transfer.json','drive-projection.json','readout-drive-transfer.json'), paths, strict=True):
+            self.assertEqual(hashes[name], file_hash(path))
+
     def test_synthetic_extraction_runs_with_signed_drive_and_field_readout(self):
         from emulateqpu.api import run_request
         from emulateqpu.fullwave.extraction import from_extraction

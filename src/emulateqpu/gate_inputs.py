@@ -141,7 +141,7 @@ def parse_qasm(source, data_labels):
 
 
 def parse_iqm(circuit, data_labels, *, mapping=None):
-    """Read IQM Circuit JSON with native PRX, CZ and terminal measurements."""
+    """Read IQM Circuit JSON with native PRX, CZ and measurements."""
     if not isinstance(circuit, dict) or not isinstance(circuit.get('instructions'), list):
         raise ValueError('IQM Circuit must contain an instructions list')
     aliases = {q: q for q in data_labels}

@@ -15,7 +15,7 @@ BASIS_ORDER = 'lexicographic local levels; first mode most significant'
 class ExperimentResources(TypedDict):
     memory_mb: float
     wall_time_s: float
-    numerical_threads: Literal[1]
+    numerical_threads: int
     max_branches: NotRequired[int]
     max_columns: NotRequired[int]
     max_output_mb: NotRequired[float]
@@ -48,7 +48,7 @@ class ExperimentPlan(TypedDict):
     state_columns: int
     branches_upper_bound: int
     workers: int
-    numerical_threads: Literal[1]
+    numerical_threads: int
     estimated_peak_memory_bytes: int
     per_worker_memory_bytes: int
     aggregate_memory_bytes: int
@@ -79,7 +79,7 @@ class ExecutionPlan(TypedDict):
     study_sha256: str
     backend: Backend
     workers: int
-    numerical_threads_per_worker: Literal[1]
+    numerical_threads_per_worker: int
     task_count: int
     task_plans: list[ExperimentPlan]
     per_task_estimated_peak_bytes: list[int]
@@ -102,6 +102,9 @@ def memory_bytes(value: float, *, field: str) -> int:
 
 def resource_limits(resources: ExperimentResources) -> tuple[int, float]:
     """Return the worker's authoritative memory and wall-time limits."""
+    threads = resources.get('numerical_threads', 1)
+    if type(threads) is not int or not 1 <= threads <= 256:
+        raise ValueError('numerical_threads must be an integer in 1..256')
     wall_time = resources['wall_time_s']
     if type(wall_time) not in (int, float):
         raise ValueError('wall_time_s must be a finite positive number')
@@ -167,6 +170,8 @@ def validate_request(request):
             raise ValueError('Cavity requests use the cavity specification, not chain fields')
         from .cavity import validate_request as cv
         inner=cv(r['cavity'])
+        if r['resources']['numerical_threads'] != inner['resources']['numerical_threads']:
+            raise ValueError('Cavity inner and execution thread budgets must agree')
         if r['resources']['memory_mb']*1024**2!=inner['resources']['memory_bytes'] or r['resources']['wall_time_s']!=inner['resources']['wall_time_s']:
             raise ValueError('Cavity inner and execution memory/wall budgets must agree')
         return r
@@ -181,11 +186,12 @@ def validate_request(request):
     if any(dims[i] < 3 for i,role in enumerate(c['mode_roles']) if role == 'data'):
         raise ValueError('Data modes need three levels to represent leakage')
     if r.get('noise') is not None:
-        from ._engine.noise import validate_noise
+        from ._engine.noise import DRESSED_NOISE_MODEL, validate_noise
 
         if type(r.get('seed', 0)) is not int:
             raise ValueError('Noise seed must be an integer')
         validate_noise(c, r['noise'])
+        r['noise'].setdefault('model', DRESSED_NOISE_MODEL)
         noisy_modes = set(r['noise'].get('modes', {})) | set(r['noise'].get('flux_noise_Phi0_sqrt_ns', {}))
         if any(dims[c['mode_labels'].index(label)] < 2 for label in noisy_modes):
             raise ValueError('Bath-coupled modes need at least two retained levels')
@@ -195,6 +201,8 @@ def validate_request(request):
         raise ValueError('Initial state selects explicitly labelled encoding columns')
     _labels(initial.get('labels'), nd, 'initial')
     if set(initial['labels'])-set(enc['labels']): raise ValueError('Initial labels absent from declared encoding')
+    if 'shots' in r and (type(r['shots']) is not int or len(initial['labels']) != 1 or r.get('metrics')):
+        raise ValueError('Finite shots require one selected physical input and a positive integer shot count')
     labels=set(c['mode_labels'])
     for edge in r['device']['topology']:
         if not isinstance(edge,list) or len(edge)!=2 or len(set(edge))!=2 or set(edge)-labels:
@@ -202,7 +210,7 @@ def validate_request(request):
     light = SimpleNamespace(cell=c, data_modes=tuple(i for i,x in enumerate(c['mode_roles']) if x=='data'),
                             coupler_modes=tuple(i for i,x in enumerate(c['mode_roles']) if x=='coupler'))
     from emulateqpu._engine.program import (
-        MAX_PROGRAM_OPERATIONS, PERSISTENT_READOUT, measurement_interval_ns, validate_readout_memory_program,
+        MAX_PROGRAM_OPERATIONS, PERSISTENT_READOUT, measurement_interval_ns, validate_readout_memory_program, wait_duration_ns,
     )
     persistent = 'readout_memory' in r.get('program', {})
 
@@ -215,6 +223,8 @@ def validate_request(request):
         name = inst.get('model','ideal_projective')
         if name not in ('ideal_projective','dispersive_qnd_heterodyne',PERSISTENT_READOUT):
             raise ValueError('Unsupported measurement model')
+        if 'shots' in r and name == 'dispersive_qnd_heterodyne' and inst.get('record') is not None:
+            raise ValueError('Finite shots draw fresh IQ records; supplied records condition a single exact trajectory')
         if name == PERSISTENT_READOUT and not persistent:
             raise ValueError('Persistent readout requires program.readout_memory')
         if 'channels' in inst and (not isinstance(inst['channels'],list) or not 1<=len(inst['channels'])<=9): raise ValueError('Effective QND supports one to nine declared channels')
@@ -229,11 +239,16 @@ def validate_request(request):
             raise ValueError(f'Program needs 1..{MAX_PROGRAM_OPERATIONS} operations')
         if p.get('initial') is not None: raise ValueError('Use request.initial for the program input')
         if set(p)-{'schema','operations','feedback_latency_ns','max_branches','compress_tol','prune_probability',
-                   'regions','solver','purpose','readout_memory'}: raise ValueError('Unknown program field')
+                   'regions','solver','purpose','readout_memory','tenant_registers','flux_line_state'}: raise ValueError('Unknown program field')
+        if 'flux_line_state' in p:
+            from ._engine.flux_memory import inventory, state_values
+            state_values(c, inventory(c), p['flux_line_state'])
         if persistent:
             from emulateqpu._engine.readout_memory import COHERENT_DRESSED
 
             validate_readout_memory_program(c, dims, p)
+            if p['readout_memory'].get('representation') == 'fock_trajectory' and 'shots' not in r:
+                raise ValueError('Finite-Fock trajectories require a finite-shot request')
             if p['readout_memory'].get('representation') == COHERENT_DRESSED:
                 if enc['kind'] != 'dressed' or r.get('noise') is not None:
                     raise ValueError('Coherent dressed readout requires a dressed encoding without circuit noise')
@@ -253,7 +268,7 @@ def validate_request(request):
             if condition is not None and (set(condition)!={'key','equals'} or condition['key'] not in known_keys): raise ValueError('Condition requires an earlier reported measurement')
             if op.get('op')=='measure':
                 instrument=op.get('instrument',{})
-                if instrument.get('outcome')=='record' and prior_branching: raise ValueError('Continuous record requires one unbranched trajectory')
+                if 'shots' not in r and instrument.get('outcome')=='record' and prior_branching: raise ValueError('Continuous record requires one unbranched trajectory')
                 instrument_name = instrument.get('model','ideal_projective')
                 if (instrument_name == 'ideal_projective'
                         or (instrument_name == 'dispersive_qnd_heterodyne' and instrument.get('outcome','classified')=='classified')):
@@ -263,8 +278,12 @@ def validate_request(request):
             if op.get('op')=='virtual_z' and op.get('qubit') not in [q for q,role in zip(c['mode_labels'],c['mode_roles']) if role=='data']: raise ValueError('Virtual Z requires a data label')
             if op.get('op')=='reset' and op.get('model') not in ('local_replacement','fixed_state_replacement'): raise ValueError('Unsupported reset channel')
             if op.get('op') not in ('evolve','wait','measure','reset','virtual_z','observe'): raise ValueError('Unsupported program operation')
+            if op.get('op') == 'wait': wait_duration_ns(op)
             if op.get('op') == 'evolve': validate_schedule_v2(light, op['schedule'])
             if op.get('op') == 'measure': check_measurement(op)
+        if 'tenant_registers' in p:
+            from .tenants import validate_registers
+            validate_registers(p, c)
         if r.get('measurement') is not None: raise ValueError('Declare measurements inside the program')
     if r['solver']['rtol'] < 1e-13 or r['solver']['rtol'] > 1e-6 or r['solver']['atol'] < 1e-15 or r['solver']['atol'] >1e-8:
         raise ValueError('Solver tolerances outside supported engine ranges')
@@ -284,6 +303,9 @@ def validate_request(request):
         phases=np.asarray(metrics.get('output_phases_rad'),float);d=2**nd
         if U.shape!=(d,d) or phases.shape!=(nd,) or not np.isfinite(U).all() or not np.isfinite(phases).all() or np.max(abs(U.conj().T@U-np.eye(d)))>1e-10:
             raise ValueError('Gate metric requires finite matching unitary and explicit output frames')
+    if 'drift' in r:
+        from .drift import validate_drift
+        validate_drift(r)
     return r
 
 

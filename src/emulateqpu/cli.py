@@ -21,7 +21,8 @@ def doctor():
             'executables':{x:shutil.which(x) for x in ('sbatch','squeue','sacct','palace','mpiexec')},
             'scope':'Finite circuit simulations; no numerical work performed by doctor',
             'capabilities':{'chain':['full-carrier coherent states','ideal projective measurement','effective QND classified/continuous records',
-                                   'conditional physical pulses','local/full replacement reset','operation-boundary checkpoints'],
+                                   'conditional physical pulses','finite shots with counts and IQ','persistent finite-Fock shared feedline trajectories',
+                                   'local/full replacement reset','exact operation-boundary checkpoints'],
                             'cavity':['corrected pair/cavity joint density','grouped physical-flux bath','photon RWA','matched idles and ringdown'],
                             'execution':['serial independent tasks','bounded local processes','Slurm arrays (site profile required)']}}
 
@@ -57,6 +58,14 @@ def main(argv=None):
         p=sub.add_parser(name,help='Validate without constructing a model' if name=='validate' else 'Estimate resources before any large allocation')
         p.add_argument('request',type=Path)
         if name=='plan':p.add_argument('--profile',type=Path);p.add_argument('--output',type=Path)
+    comparison = sub.add_parser('compare-tenant-results', help='Compare final tenant states of two saved results')
+    comparison.add_argument('baseline', type=Path)
+    comparison.add_argument('comparison', type=Path)
+    backend = sub.add_parser('import-calibration', help='Apply an offline IBM backend properties snapshot')
+    backend.add_argument('request', type=Path)
+    backend.add_argument('snapshot', type=Path)
+    backend.add_argument('mapping', type=Path, help='JSON object mapping data labels to physical qubit indices')
+    backend.add_argument('--output', required=True, type=Path)
     run=sub.add_parser('run',help='Execute a request or independent study with a bounded worker')
     run.add_argument('request',type=Path)
     run.add_argument('--backend',choices=['serial','local-process'],help='Defaults to local-process with multiple workers')
@@ -92,6 +101,16 @@ def main(argv=None):
             args.output.mkdir(parents=True,exist_ok=False)
             atomic_json(args.output/'request.json',value)
             value={'request':str(args.output/'request.json'),'status':'PASS'}
+        elif args.command=='compare-tenant-results':
+            from .tenant_comparison import compare_tenant_results
+            value = compare_tenant_results(args.baseline, args.comparison)
+        elif args.command=='import-calibration':
+            from .backend_calibration import import_backend_calibration
+            if args.output.exists() or args.output.is_symlink():
+                raise ValueError('Calibration output already exists')
+            value = import_backend_calibration(read_json(args.request), read_json(args.snapshot), read_json(args.mapping))
+            atomic_json(args.output, value)
+            value = {'status': 'PASS', 'request': str(args.output)}
         elif args.command=='validate':
             r=read_json(args.request)
             if r.get('schema')=='emulateqpu.study.v1':plan_study(r)

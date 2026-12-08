@@ -43,3 +43,40 @@ The nominal 6.45, 6.65, 6.85, and 7.05 GHz targets span 600 MHz. The IBM dedicat
 | Measurement pulses and their chip-plane calibration convention | Single- and four-tone responses, spectator shifts and dephasing, resonator ringdown, and the response of the complete signal chain |
 
 Use the ground- and excited-state frequency difference directly when comparing studies with different $\chi$ conventions. Route changes can alter the external linewidth, background phase, and cross-coupling even with identical nominal resonators. First characterize each physical layout as drawn. For a comparison at equal cavity loading and drive strength, match the extracted linewidth and calibrated intracavity population or specify their differences. Report the state-dependent output separation separately. A linear field solve can establish port response and supported modes. Assignment fidelity and qubit-state backaction require a state-dependent model and calibration or measurement data.
+
+## Import an offline backend snapshot
+
+`emulateqpu import-calibration template.json properties.json mapping.json --output measured.json`
+reads a serialized IBM `BackendProperties.to_dict()` document or a compact
+archived `qubits` dictionary with `t1_s`, `t2_s`, `frequency_hz` and
+`readout_error`. The mapping is an explicit object such as
+`{"q0":47,"q1":45}`. The importer converts units, applies reported T1 and T2,
+and fits the supplied frequencies to coupled ground-to-one-excitation
+transitions with the charging matrix and unmapped junction energies fixed.
+The frequency fit uses the template's local dimensions, joint excitation cap
+and exempt couplers. Each trial resolves the dressed vacuum and mapped
+data excitations in that retained Hamiltonian. The importer checks assignment
+weights and a 1 kHz maximum frequency residual, and records the before/after
+gaps, residuals and retained dimension in `cell.provenance.junction_refit`.
+The top-level `backend_calibration` record stores the snapshot digest, mapping
+and measured values. Frequency refits invalidate the old gate binding.
+Lifetime-only imports preserve the circuit and its coherent gate-library
+binding.
+The mean readout error is recorded as a reference. Calibrating the IQ receiver
+requires its response and noise measurements. IBM describes which per-qubit
+characterization data it publishes. [IBM backend properties](https://quantum.cloud.ibm.com/docs/en/ibm-quantum-compute/calibration-jobs)
+
+The archived single-qubit idle-decay replay uses each physical qubit's T1 and
+T2 and applies the prepared-zero and prepared-one reference outcomes to the
+simulated retention. Delayed hardware shots are held out of that mapping.
+Run it from a checkout with the original job's `shots.npz` and metadata.
+
+```sh
+python reproducibility/backend-decay/compare.py /path/to/idle-decay-archive decay-replay
+```
+
+The comparison JSON includes raw measured probabilities, reference-adjusted
+retention, the analytic expectation of the T1 model and its
+finite-trajectory estimate. This replay uses an isolated transmon for each
+qubit. Identifying coupler transfer, TLS parameters or measurement backaction
+requires additional observables.

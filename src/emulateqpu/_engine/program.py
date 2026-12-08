@@ -1,7 +1,8 @@
-"""Exact-branch programs: pulses, mid-circuit measurement, latency and feedback (0.1.0.dev4).
+"""Pulse programs with exact branches or sampled physical histories, latency and feedback.
 
 Follows the declared semantics of digital_twin/adaptive_program.py (the earlier 9q twin), on the chain engine:
-- One physical state per reported-record branch, carried as rho_b = V_b W_b V_b^dag and never renormalized.
+- One physical state per reported-record branch, carried as rho_b = V_b W_b V_b^dag. Exact branches carry their masses.
+  A sampled physical history is normalized after each recorded outcome.
   Branch probabilities sum to the input trace; any compression discard is recorded.
 - One laboratory clock. Every drive carrier is referenced to the absolute program clock (propagate_states
   carrier_time_offset_ns), so splitting a schedule into segments does not change it.
@@ -34,6 +35,10 @@ OPS = ('evolve', 'wait', 'measure', 'virtual_z', 'observe', 'reset')
 MEASUREMENT_TIME_TOLERANCE_NS = 1e-9
 PERSISTENT_READOUT = 'persistent_dispersive'
 MAX_PROGRAM_OPERATIONS = 4096
+
+
+def wait_duration_ns(operation):
+    return _real(operation.get('duration_ns'), 'wait', 0., 100000.)
 
 
 def measurement_interval_ns(operation):
@@ -128,6 +133,8 @@ def _evolve_group(model, branches, schedule, t0, solver, bath, rng):
     for b, r in zip(branches, sizes): b.V = o['final'][:, k:k+r]; k += r
     event = dict(nfev=o['nfev'], seconds=o['elapsed_s'], norm_error=o['norm_error'], engine=o['engine'],
                  schedule_sha256=o['schedule_sha256'])
+    if 'propagator_cache_hits' in o:
+        event['propagator_cache_hits'] = o['propagator_cache_hits']
     if bath is not None:
         event.update(quantum_jumps=o['quantum_jumps'], trajectory_count=o['trajectory_count'])
     return event
@@ -148,7 +155,7 @@ def _evolve_all(model, branches, schedule_for, t0, T, solver, bath, rng):
 
 def validate_readout_memory_program(cell, dimensions, program):
     """Check the program-level resonators and their unconditional readout windows."""
-    from .readout_memory import COHERENT_DRESSED, validate_config, validate_drives, validate_spectator_schedule
+    from .readout_memory import COHERENT_DRESSED, FOCK_TRAJECTORY, validate_config, validate_drives, validate_spectator_schedule
 
     spec = program['readout_memory']
     config = validate_config(cell, dimensions, spec)
@@ -173,9 +180,14 @@ def validate_readout_memory_program(cell, dimensions, program):
             continue
         if name != PERSISTENT_READOUT:
             raise ValueError('Persistent readout requires persistent_dispersive or ideal_projective instruments')
-        if set(inst)-{'model', 'duration_ns', 'drive_duration_ns', 'drives', 'outcome'}:
+        if set(inst)-{'model', 'duration_ns', 'drive_duration_ns', 'drives', 'outcome', 'receiver'}:
             raise ValueError('Unknown persistent readout instrument field')
-        if inst.get('outcome', 'unconditional') != 'unconditional':
+        if config['representation'] == FOCK_TRAJECTORY:
+            from .readout_trajectory import receiver_config
+            if inst.get('outcome', 'unconditional') not in ('unconditional', 'record', 'classified'):
+                raise ValueError('Unknown finite-Fock trajectory outcome')
+            receiver_config(config, inst, op.get('qubits', []))
+        elif 'receiver' in inst or inst.get('outcome', 'unconditional') != 'unconditional':
             raise ValueError('Persistent dispersive readout supports the unconditional channel')
         validate_drives(spec, inst.get('drives', []))
         started = True
@@ -209,10 +221,10 @@ def _evolve_with_readout(model, memory, branches, schedule_for, t0, duration, so
     return evidence
 
 
-def compile_program(model, program):
+def compile_program(model, program, *, sampled=False):
     if not isinstance(program, dict): raise ValueError('Program object required')
     allowed = {'schema', 'initial', 'operations', 'feedback_latency_ns', 'max_branches', 'compress_tol', 'prune_probability',
-               'regions', 'solver', 'purpose', 'readout_memory'}
+               'regions', 'solver', 'purpose', 'readout_memory', 'tenant_registers', 'flux_line_state'}
     if set(program)-allowed: raise ValueError('Unknown program fields: '+str(sorted(set(program)-allowed)))
     p = deepcopy(program); p['schema'] = PROGRAM_SCHEMA
     ops = p.get('operations')
@@ -241,7 +253,7 @@ def compile_program(model, program):
             s = validate_schedule_v2(model, op['schedule']); st.update(schedule=op['schedule'], duration_ns=s['duration_ns'])
         elif kind == 'wait':
             if set(op)-{'op', 'duration_ns', 'condition'}: raise ValueError('wait takes duration_ns and condition only')
-            st.update(duration_ns=_real(op['duration_ns'], 'wait', 0., 100000.))
+            st.update(duration_ns=wait_duration_ns(op))
         elif kind == 'virtual_z':
             if set(op)-{'op', 'qubit', 'angle_rad', 'condition'}: raise ValueError('virtual_z takes qubit, angle_rad, condition')
             q = ms.data_index(model, op['qubit']); st.update(qubit=op['qubit'], data_position=model.data_modes.index(q),
@@ -303,7 +315,8 @@ def compile_program(model, program):
                     raise ValueError('Persistent readout needs unique data qubits')
                 for qubit in qubits:
                     ms.data_index(model, qubit)
-                lbl = ['unrecorded']
+                mode = inst.get('outcome', 'unconditional')
+                lbl = {'unconditional':['unrecorded'], 'record':['record'], 'classified':['0', '1']}[mode]
             else:
                 raise ValueError('Unsupported measurement instrument')
             T = authoritative_T
@@ -318,7 +331,8 @@ def compile_program(model, program):
             if model_name == 'dispersive_qnd_heterodyne': T = default_T
             st.update(key=key, qubits=list(qubits), instrument=inst, labels=lbl, duration_ns=T, concurrent=conc)
             if model_name == 'ideal_projective': st['ideal_outcomes'] = outs
-            bound *= len(lbl)
+            if not sampled:
+                bound *= len(lbl)
         clock += st['duration_ns']; st['end_ns'] = clock; stages.append(st)
         if kind == 'measure': keys[st['key']] = dict(labels=st['labels'], end_ns=clock)
     cap = p.get('max_branches', 64)
@@ -327,11 +341,13 @@ def compile_program(model, program):
 
 
 def run_program(model, program, *, energies=None, process_inputs=None,
-                checkpoint_callback=None, resume_state=None, stop_after_stages=None, noise=None, noise_seed=0):
+                checkpoint_callback=None, resume_state=None, stop_after_stages=None, noise=None, noise_seed=0,
+                shot_index=None, compiled=None, trajectory_backend=None):
     """process_inputs (D x r): process mode. The columns are labelled inputs carried through every branch and Kraus
     block; program['initial'] is then ignored."""
     started = time.monotonic()
-    p, stages, total = compile_program(model, program)
+    sampled = shot_index is not None
+    p, stages, total = compiled or compile_program(model, program, sampled=sampled)
     solver = dict(rtol=_real(p.get('solver', {}).get('rtol', 1e-10), 'rtol', 1e-13, 1e-6), atol=_real(p.get('solver', {}).get('atol', 1e-12), 'atol', 1e-15, 1e-8))
     samples = p.get('solver', {}).get('samples', 2)
     if type(samples) is not int or not 2 <= samples <= 20000:
@@ -347,11 +363,16 @@ def run_program(model, program, *, energies=None, process_inputs=None,
     E = energies if energies is not None else EnergyTerms(model)
     bath = None
     memory = None
+    trajectory = None
     coherent = None
     if 'readout_memory' in p:
-        from .readout_memory import COHERENT_DRESSED, build_readout_memory
+        from .readout_memory import COHERENT_DRESSED, FOCK_TRAJECTORY, build_readout_memory
 
-        if p['readout_memory'].get('representation') == COHERENT_DRESSED:
+        if p['readout_memory'].get('representation') == FOCK_TRAJECTORY:
+            if not sampled or input_columns != 1:
+                raise ValueError('Finite-Fock trajectories require shots on a single physical input')
+            trajectory = trajectory_backend or build_readout_memory(model, p['readout_memory'], noise=noise)
+        elif p['readout_memory'].get('representation') == COHERENT_DRESSED:
             coherent = build_readout_memory(model, p['readout_memory'], noise=noise)
         elif input_columns != 1:
             raise ValueError('Persistent readout needs one selected input state per request')
@@ -363,8 +384,8 @@ def run_program(model, program, *, energies=None, process_inputs=None,
 
         if type(noise_seed) is not int or noise_seed < 0:
             raise ValueError('Noise seed must be a nonnegative integer')
-        if memory is None:
-            bath = build_bath(model, noise)
+        if memory is None and trajectory is None:
+            bath = build_bath(model, noise, reuse=sampled)
         program_id = digest({'program': p, 'noise': noise, 'noise_seed': noise_seed})
     if stop_after_stages is not None and (type(stop_after_stages) is not int or stop_after_stages < 1):
         raise ValueError('stop_after_stages must be a positive number of additional compiled stages')
@@ -376,6 +397,8 @@ def run_program(model, program, *, energies=None, process_inputs=None,
             branch = ms.process_branch(np.tile(columns, (1, count))/np.sqrt(count), len(model.data_modes))
             branch.block = columns.shape[1]
             branches = [branch]
+        if trajectory is not None:
+            branches = [trajectory.initial(b) for b in branches]
         if memory is not None:
             branches = [_density_branch(b, memory.initial_density(b.density())) for b in branches]
         p_in = branches[0].probability(); trace = []; pruned = 0.; discarded_total = 0.; observations = []; next_stage = 0; clock = 0.
@@ -396,14 +419,34 @@ def run_program(model, program, *, energies=None, process_inputs=None,
         p_in = resume_state['input_trace']; trace = deepcopy(resume_state['trace'])
         pruned = resume_state['pruned_probability']; observations = deepcopy(resume_state['observations'])
         discarded_total = resume_state['compression_discarded_trace']
+    from .flux_memory import advance_lines, inventory, state_values
+    pole_inventory = inventory(model.cell)
+    if 'flux_line_state' in p:
+        state_values(model.cell, pole_inventory, p['flux_line_state'])
+        if resume_state is None:
+            branches[0].flux_line_state = p['flux_line_state']
     completed_here = 0
     for cursor in range(next_stage, len(stages)):
         st = stages[cursor]
         t0 = st['start_ns']; T = st['duration_ns']; ev = dict(index=st['index'], op=st['op'], start_ns=t0, end_ns=st['end_ns'])
-        rng = np.random.default_rng(np.random.SeedSequence([noise_seed, cursor])) if bath is not None else None
+        rng = np.random.default_rng(np.random.SeedSequence([noise_seed, cursor] + ([shot_index, 1] if sampled else []))) if bath is not None else None
 
         def advance(select, instrument=None):
             nonlocal branches, discarded_total
+            if pole_inventory and T:
+                select = advance_lines(model, branches, select, T)
+                if coherent is not None and (coherent.active or instrument is not None):
+                    from .readout_memory import validate_spectator_schedule
+                    for branch in branches:
+                        validate_spectator_schedule(model.cell, coherent.spec, select(branch))
+            if trajectory is not None:
+                from .readout_trajectory import receiver_config
+                branch, = branches
+                raw = select(branch)
+                schedule = _idle(T) if raw is None else _frame_schedule(model, raw, branch.frame)
+                receiver = receiver_config(trajectory.spec, instrument, st['qubits']) if instrument else None
+                stream = np.random.default_rng(np.random.SeedSequence([noise_seed, shot_index, cursor, 3]))
+                return [trajectory.evolve_state(branch, schedule, t0, instrument, receiver, stream)]
             if memory is not None:
                 return _evolve_with_readout(model, memory, branches, select, t0, T, solver, instrument)
             if coherent is not None and (coherent.active or instrument is not None):
@@ -432,10 +475,14 @@ def run_program(model, program, *, energies=None, process_inputs=None,
             obs = dict(label=st['label'], clock_ns=t0, branches=[])
             for b in branches:
                 reduced = b if memory is None else _density_branch(b, memory.reduced_density(b.density()))
+                if trajectory is not None:
+                    reduced = trajectory.reduced(b)
                 if coherent is not None:
                     reduced = coherent.reduced_branch(b)
                 rep = E.report(reduced, regions)
                 rep.update(record=b.record, populations=_populations(model, reduced))
+                if trajectory is not None:
+                    rep['readout_photons'] = trajectory.photons(b)
                 if memory is not None:
                     rep['readout_photons'] = memory.photon_evidence(b.density())
                 if coherent is not None:
@@ -457,22 +504,48 @@ def run_program(model, program, *, energies=None, process_inputs=None,
             ev['evolution'] = advance(lambda b: conc, instrument if persistent else None)
             new = []; ev['instrument'] = []
             for b in branches:
-                if 'qnd' in st:
+                if sampled:
+                    measurement_rng = np.random.default_rng(np.random.SeedSequence(
+                        [noise_seed, shot_index, cursor, st.get('qnd_seed', 0), 2]))
+                if sampled and 'qnd' in st and st['qnd_outcome'] in ('record', 'classified'):
+                    seed = int(measurement_rng.integers(2**32))
+                    outs, iev = ms.apply_qnd(b, st['qnd'], st['qnd_labels'], 'record',
+                                             record=st['qnd_record'], seed=seed, hidden_rng=measurement_rng)
+                    if st['qnd_outcome'] == 'classified':
+                        z = np.asarray(iev['record']['real']) + 1j*np.asarray(iev['record']['imag'])
+                        classifier = ms.classifier(st['qnd'], st['qnd_classifier'])
+                        label = ''.join(str(int((v*np.exp(-1j*phi)).real > c))
+                                        for v, (phi, c) in zip(z, classifier, strict=True))
+                        outs = [(label, outs[0][1])]
+                elif 'qnd' in st:
                     outs, iev = ms.apply_qnd(b, st['qnd'], st['qnd_labels'], st['qnd_outcome'], classifier_spec=st['qnd_classifier'],
-                                             record=st['qnd_record'], seed=st['qnd_seed'])
+                                             record=st['qnd_record'], seed=st['qnd_seed'], hidden_rng=measurement_rng if sampled else None)
+                elif persistent and trajectory is not None:
+                    mode = instrument.get('outcome', 'unconditional')
+                    iev = dict(instrument=PERSISTENT_READOUT, outcome_mode=mode)
+                    label = 'unrecorded'
+                    if mode != 'unconditional':
+                        evidence = ev['evolution'][0]
+                        iev['record'] = evidence['record']
+                        label = evidence['classified'] if mode == 'classified' else 'record'
+                    outs = [(label, b.copy())]
                 elif persistent:
                     outs = [('unrecorded', b.copy())]
                     iev = dict(instrument=PERSISTENT_READOUT, outcome_mode='unconditional')
                 else:
-                    spectator = memory.photon_dimension if memory is not None else 1
-                    outs = ms.apply_ideal(b, st['ideal_outcomes'], spectator_dimension=spectator)
-                    iev = dict(instrument='ideal_projective')
+                    backend = memory or trajectory
+                    spectator = backend.photon_dimension if backend is not None else 1
+                    if sampled:
+                        outs, iev = ms.sample_ideal(b, st['ideal_outcomes'], measurement_rng, spectator_dimension=spectator)
+                    else:
+                        outs = ms.apply_ideal(b, st['ideal_outcomes'], spectator_dimension=spectator)
+                        iev = dict(instrument='ideal_projective')
                 masses = {}
                 for label, nb in outs:
                     prior_discard = nb.discarded_trace
                     # Retain the declared ensemble size after a projective measurement.
                     # SVD would merge identical trajectories into one future random draw.
-                    if bath is None and not persistent:
+                    if bath is None and trajectory is None and not persistent:
                         nb = ms.compress(nb, ctol)
                     # A branch's inherited history is shared by its descendants;
                     # only new loss at this event enters the global ledger.
@@ -482,27 +555,32 @@ def run_program(model, program, *, energies=None, process_inputs=None,
                     if pr <= prune and prune > 0: pruned += pr; continue
                     new.append(nb)
                 iev.update(parent_record=b.record, parent_probability=b.probability(), outcome_masses=masses)
+                ev['measurement_key'] = st['key']
                 ev['instrument'].append(iev)
             branches = new
         trace.append(ev)
         clock = st['end_ns']; next_stage = cursor+1; completed_here += 1
-        checkpoint = dict(schema='emulateqpu.chain.checkpoint.v1', model_identity=model.identity(),
-            program_sha256=program_id, next_stage=next_stage, clock_ns=clock,
-            branches=[b.copy() for b in branches], input_trace=p_in, trace=deepcopy(trace),
-            observations=deepcopy(observations), pruned_probability=pruned,
-            compression_discarded_trace=discarded_total,
-            solver=solver, program=p, rng_policy=(
-                'Deterministic joint readout density evolution' if memory is not None else
-                'Deterministic coherent fields conditioned on dressed states' if coherent is not None else
-                'Independent noise stream from request seed and stage cursor, plus explicit measurement seeds'
-                if bath is not None else 'Explicit per-measurement seed in the immutable program'))
-        if coherent is not None:
-            checkpoint.update(coherent_readout_active=coherent.active, coherent_readout_state=coherent.payload())
-        if checkpoint_callback is not None: checkpoint_callback(checkpoint)
+        if checkpoint_callback is not None:
+            checkpoint = dict(schema='emulateqpu.chain.checkpoint.v1', model_identity=model.identity(),
+                program_sha256=program_id, next_stage=next_stage, clock_ns=clock,
+                branches=[b.copy() for b in branches], input_trace=p_in, trace=deepcopy(trace),
+                observations=deepcopy(observations), pruned_probability=pruned,
+                compression_discarded_trace=discarded_total,
+                solver=solver, program=p, rng_policy=(
+                    'Deterministic joint readout density evolution' if memory is not None else
+                    'Deterministic coherent fields conditioned on dressed states' if coherent is not None else
+                    'Independent noise stream from request seed and stage cursor, plus explicit measurement seeds'
+                    if bath is not None else 'Explicit per-measurement seed in the immutable program'))
+            if coherent is not None:
+                checkpoint.update(coherent_readout_active=coherent.active, coherent_readout_state=coherent.payload())
+            checkpoint_callback(checkpoint)
         if stop_after_stages is not None and completed_here >= stop_after_stages: break
     probs = [b.probability() for b in branches]
     total_p = float(sum(probs)+pruned); discarded = float(discarded_total)
     extra = {}
+    if trajectory is not None:
+        extra['readout_photons'] = [trajectory.photons(b) for b in branches]
+        branches = [trajectory.reduced(b) for b in branches]
     if memory is not None:
         extra = {'joint_branches': branches,
                  'readout_photons': [memory.photon_evidence(b.density()) for b in branches],

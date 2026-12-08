@@ -1,4 +1,4 @@
-"""Explicit local Markov baths for the finite chain's quantum trajectories."""
+"""Explicit dressed and local Markov baths for the finite chain's quantum trajectories."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -16,6 +16,7 @@ from .model import _real
 from .propagate import _real_spmm
 
 NOISE_MODEL = 'local_markov_trajectories'
+DRESSED_NOISE_MODEL = 'dressed_markov_trajectories'
 DENSE_NOISY_IDLE_LIMIT = 2400
 DENSE_NOISY_IDLE_BLOCK_LIMIT = 1200
 LOW_ENERGY_NOISY_IDLE_RANK = 64  # per parity block
@@ -28,8 +29,8 @@ def validate_noise(cell, spec):
         return
     if not isinstance(spec, dict) or set(spec)-{'model', 'trajectories', 'modes', 'flux_noise_Phi0_sqrt_ns'}:
         raise ValueError('Unknown chain noise fields')
-    if spec.get('model') != NOISE_MODEL:
-        raise ValueError(f'Chain noise model must be {NOISE_MODEL}')
+    if spec.get('model', DRESSED_NOISE_MODEL) not in (NOISE_MODEL, DRESSED_NOISE_MODEL):
+        raise ValueError('Unknown chain noise model')
     count = spec.get('trajectories', 1)
     if type(count) is not int or not 1 <= count <= 1024:
         raise ValueError('Noise trajectories must be an integer from 1 to 1024')
@@ -107,13 +108,71 @@ def _defect_rate(frequency, defects):
     return total
 
 
-def build_bath(model, spec):
+class _DressedSpectrum:
+    """Resolve the stationary Hamiltonian within each exact parity sector."""
+
+    def __init__(self, model):
+        self.blocks = []
+        for parity in (0, 1):
+            rows = np.flatnonzero(model.basis.parity == parity)
+            H = model.H[rows][:, rows]
+            energies, vectors = eigh(H.toarray(), driver='evd')
+            self.blocks.append((rows, energies, vectors))
+        scale = max(1., *(abs(energies).max(initial=0.) for _, energies, _ in self.blocks))
+        self.tolerance = 64. * np.finfo(float).eps * scale
+
+    def lifetime_jumps(self, model, mode, k, rate, population, defects):
+        # A Hermitian level dipole couples the two opposite parity sectors.
+        # Project its positive-frequency part before returning to local coordinates.
+        lowering = _transition(model, mode, k, k-1, 1.)
+        dipole = lowering + lowering.T
+        shape = dipole.shape
+        down = np.zeros(shape)
+        up = np.zeros(shape) if population and rate else None
+        reference = model.local[mode][0][1] - model.local[mode][0][0]
+        for dst, src in ((0, 1), (1, 0)):
+            rows, low, left = self.blocks[dst]
+            cols, high, right = self.blocks[src]
+            gaps = high[None, :] - low[:, None]
+            # Mask degeneracies rather than choosing an arbitrary direction
+            # inside an unresolved energy eigenspace.
+            dipoles = (left.T @ (dipole[rows][:, cols] @ right)) * (gaps > self.tolerance)
+            odds = (population/(1.-population))**(np.maximum(gaps, 0.)/reference) if population else 0.
+            base = k*rate/(1.+odds)
+            down[np.ix_(rows, cols)] = left @ (dipoles*np.sqrt(base + _defect_rate(gaps, defects))) @ right.T
+            if up is not None:
+                up[np.ix_(cols, rows)] = (left @ (dipoles*np.sqrt(base*odds)) @ right.T).T
+        yield 'relax', down
+        if up is not None:
+            yield 'heat', up
+
+    def dephasing(self, levels, pure_rate):
+        operator = np.zeros((len(levels), len(levels)))
+        for rows, energies, vectors in self.blocks:
+            degenerate = np.abs(energies[:, None] - energies[None, :]) <= self.tolerance
+            number = vectors.T @ (levels[rows, None]*vectors)
+            operator[np.ix_(rows, rows)] = vectors @ (number*degenerate) @ vectors.T
+        return csr_matrix(np.sqrt(2.*pure_rate)*operator)
+
+
+def build_bath(model, spec, *, reuse=False):
     """Build projected jump operators; all decay rates use inverse ns."""
+    from .model import digest
+
     validate_noise(model.cell, spec)
+    if reuse:
+        key = digest(spec)
+        cached = getattr(model, '_markov_bath', None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        model._markov_bath = None
+        del cached
     channels = []
     dimension = model.basis.dimension
     loss = csr_matrix((dimension, dimension))
     flux_losses = []
+    dressed = (spec.get('model', DRESSED_NOISE_MODEL) == DRESSED_NOISE_MODEL and spec.get('modes'))
+    spectrum = _DressedSpectrum(model) if dressed else None
     for mode, label in enumerate(model.cell['mode_labels']):
         levels = model.basis.states[:, mode]
         params = spec.get('modes', {}).get(label, {})
@@ -123,6 +182,14 @@ def build_bath(model, spec):
         ratio = population/(1.-population)
         defects = params.get('two_level_defects', [])
         for k, gap in enumerate(gaps, start=1):
+            if not (rate or defects):
+                continue
+            if spectrum is not None:
+                for name, matrix in spectrum.lifetime_jumps(model, mode, k, rate, population, defects):
+                    src, dst = (k, k-1) if name == 'relax' else (k-1, k)
+                    channels.append(Jump(f'{label}:dressed_{name}:{src}->{dst}', csr_matrix(matrix)))
+                    loss += csr_matrix(matrix.T @ matrix)
+                continue
             odds = ratio**(gap/gaps[0])
             down = k*rate/(1.+odds)+_defect_rate(gap, defects)
             up = k*rate*odds/(1.+odds)
@@ -134,7 +201,8 @@ def build_bath(model, spec):
         if 'T2_ns' in params:
             pure_rate = max(0., 1./params['T2_ns']-.5*rate)
             if pure_rate:
-                op = diags(np.sqrt(2.*pure_rate)*levels, format='csr')
+                op = (spectrum.dephasing(levels, pure_rate) if spectrum is not None
+                      else diags(np.sqrt(2.*pure_rate)*levels, format='csr'))
                 channels.append(Jump(f'{label}:dephase', op))
                 loss += op.T@op
         sigma = spec.get('flux_noise_Phi0_sqrt_ns', {}).get(label, 0.)
@@ -146,7 +214,10 @@ def build_bath(model, spec):
             op = centered*scale
             channels.append(Jump(f'{label}:white_flux', op, mode))
             flux_losses.append((mode, op.T@op))
-    return Bath(channels, loss, tuple(flux_losses))
+    bath = Bath(channels, loss, tuple(flux_losses))
+    if reuse:
+        model._markov_bath = (key, bath)
+    return bath
 
 
 def _norm_squared(vector):

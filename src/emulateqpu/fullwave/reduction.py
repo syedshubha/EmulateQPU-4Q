@@ -121,12 +121,25 @@ def _case(directory, revision):
                   (LEGACY_DESIGN_SCHEMA, LEGACY_DESIGN_ID): LEGACY_PORT_ORDER}.get(identity)
     if assembly and topology is not None and design.get("readout_topology") == topology:
         port_order = ASSEMBLY_PORT_ORDER
+    from .lattice import LATTICE_EIGEN_TABLES, LATTICE_SCHEMA, lattice_sites
+    lattice = identity[0] == LATTICE_SCHEMA
     count = design.get("data_qubit_count", 4)
-    if type(count) is not int or not 2 <= count <= 8 or (count != 4 and identity[0] != DESIGN_SCHEMA):
+    if not lattice and (type(count) is not int or not 2 <= count <= 8 or (count != 4 and identity[0] != DESIGN_SCHEMA)):
         raise ValueError("Invalid data-qubit count for the declared field design")
-    modes = mode_order(count)
+    if lattice:
+        rows, cols = design["lattice_shape"]
+        if count != rows*cols or identity[1] != f"lattice-{rows}x{cols}":
+            raise ValueError("Invalid lattice shape or identity")
+        if manifest.get("expected_outputs") != {"electrostatic": ["terminal-C.csv"], "eigenmode": list(LATTICE_EIGEN_TABLES)}:
+            raise ValueError("Lattice field output inventory must match its lossless ports")
+        sites, edges = lattice_sites(rows, cols)
+        if design["topology"] != edges:
+            raise ValueError("Lattice connectivity differs from declared shape")
+        modes, port_order = list(sites), ()
+    else:
+        modes = mode_order(count)
     data_qubits = modes[::2]
-    if count != 4:
+    if not lattice and count != 4:
         bare_topology = design.get("readout_topology", "dedicated")
         shared = bare_topology == "shared"
         if bare_topology in ("shared", "dedicated") and identity[1] == planar_design_id(count, shared):
@@ -165,6 +178,8 @@ def _case(directory, revision):
         if shared and [row["resonator"] for row in channels] != [f"readout_{qubit}_resonator" for qubit in data_qubits]:
             raise ValueError("Shared readout resonator mapping differs")
     expected = {"design.json", "mesh.msh", "electrostatic.json", "eigenmode.json", "driven-train.json", "driven-holdout.json"}
+    if lattice:
+        expected -= {"driven-train.json", "driven-holdout.json"}
     if assembly:
         expected.update(ASSEMBLY_LAYOUTS)
     if "flux_transfer" in design:
@@ -244,6 +259,24 @@ def _palace_for_stage(stage, *, local_plan=None, slurm_plan=None):
     return reference
 
 
+def _stage_tables(manifest, stage):
+    if stage == "eigenmode" and "driven-train.json" not in manifest["files_sha256"]:
+        from .lattice import LATTICE_EIGEN_TABLES
+        return LATTICE_EIGEN_TABLES
+    return STAGE_TABLES[stage]
+
+
+def _native_stage_evidence(case, manifest, stage, output, plan):
+    tables = _stage_tables(manifest, stage)
+    save = None
+    if stage == "eigenmode" and tables != STAGE_TABLES[stage]:
+        # A SLEPc solve may converge extra modes beyond the requested field exports.
+        save = read_json(case/"eigenmode.json")["Solver"]["Eigenmode"]["Save"]
+    return _field_provenance(output, tables, solved_mesh=stage == "eigenmode", synthetic=False,
+                             saved_modes=save, expected_mpi_ranks=plan.get("mpi_ranks"),
+                             palace_release=_palace_for_stage(stage, local_plan=plan))
+
+
 def _stage_output(case, manifest, stage, *, synthetic=False):
     native = case / f"{stage}-output"
     batch = case / f"{stage}-slurm"
@@ -263,7 +296,7 @@ def _stage_output(case, manifest, stage, *, synthetic=False):
             raise ValueError(f"Incomplete or mismatched Slurm outputs for {stage}")
         stages = Path(result["raw_directory"])
         if stage in ("magnetostatic", "driven-xy"):
-            _field_provenance(stages, STAGE_TABLES[stage], solved_mesh=False, synthetic=False,
+            _field_provenance(stages, _stage_tables(manifest, stage), solved_mesh=False, synthetic=False,
                               palace_release=_palace_for_stage(stage, slurm_plan=plan))
             if "logs_sha256" not in result["execution"]:
                 raise ValueError(f"{stage} Slurm outputs require captured Palace logs")
@@ -280,9 +313,7 @@ def _stage_output(case, manifest, stage, *, synthetic=False):
             execution_path = stages / "execution.json"
             execution = read_json(execution_path)
             plan = execution.get("plan", {})
-            evidence = _field_provenance(stages, STAGE_TABLES[stage], solved_mesh=stage == "eigenmode",
-                                         synthetic=False, expected_mpi_ranks=plan.get("mpi_ranks"),
-                                         palace_release=_palace_for_stage(stage, local_plan=plan))
+            evidence = _native_stage_evidence(case, manifest, stage, stages, plan)
             if (receipt.get("schema") != LOCAL_RUN_SCHEMA or receipt.get("stage") != stage
                     or receipt.get("config_sha256") != hashes[f"{stage}.json"]
                     or receipt.get("mesh_sha256") != hashes["mesh.msh"]
@@ -343,9 +374,7 @@ def solve_local(case, stage, *, executable, mpi_ranks=1, launcher=None, build_ma
         return execution
     if file_hash(case / "mesh.msh") != hashes["mesh.msh"]:
         raise ValueError("Palace mesh changed during launch")
-    evidence = _field_provenance(output, STAGE_TABLES[stage], solved_mesh=stage == "eigenmode",
-                                 synthetic=False, expected_mpi_ranks=plan["mpi_ranks"],
-                                 palace_release=_palace_for_stage(stage, local_plan=plan))
+    evidence = _native_stage_evidence(case, manifest, stage, output, plan)
     receipt = {"schema": LOCAL_RUN_SCHEMA, "stage": stage, "status": "COMPLETE",
                "config_sha256": hashes[config.name], "mesh_sha256": hashes["mesh.msh"],
                "execution_sha256": file_hash(output / "execution.json"), "field_sha256": evidence,
@@ -359,7 +388,7 @@ def _palace_release_tags(release):
     return {tag, tag.removeprefix("v"), commit, commit[:7]}
 
 
-def _field_provenance(directory, files, *, solved_mesh, synthetic, expected_mpi_ranks=None,
+def _field_provenance(directory, files, *, solved_mesh, synthetic, expected_mpi_ranks=None, saved_modes=None,
                       palace_release=(PALACE_TAG, PALACE_COMMIT)):
     version = read_json(directory / "palace.json")
     expected_tags = _palace_release_tags(palace_release)
@@ -377,6 +406,11 @@ def _field_provenance(directory, files, *, solved_mesh, synthetic, expected_mpi_
         paths.extend(meshes)
         if not synthetic:
             mode_ids = _indices(_table(directory / "eig.csv"), "m")
+            if saved_modes is not None:
+                if (type(saved_modes) is not int or saved_modes < 1 or len(mode_ids) < saved_modes
+                        or not np.array_equal(mode_ids[:saved_modes], np.arange(1, saved_modes+1))):
+                    raise ValueError("Eigenmode output has fewer saved modes than requested or inconsistent mode ordering")
+                mode_ids = mode_ids[:saved_modes]
             fields = [directory / "gridfunction" / "eigenmode" / f"E_{component}_{mode:06d}.gf.{rank:06d}"
                       for mode in mode_ids for rank in range(info["MPISize"]) for component in ("real", "imag")]
             paths.extend(fields)
@@ -644,16 +678,25 @@ def bind_electrostatic(directory, design, *, synthetic=False):
     modes = design["mode_order"]
     qubits = modes[::2]
     ec, coefficients = reduce_islands(capacitance[:count, :count], capacitance[:count, count:], len(modes), cj)
-    cell = linear_chain_cell(len(qubits), name=design["design_id"] + "-electrostatic")
+    if "lattice_shape" in design:
+        from .lattice import lattice_cell
+        cell = lattice_cell(*design["lattice_shape"])
+    else:
+        cell = linear_chain_cell(len(qubits), name=design["design_id"] + "-electrostatic")
     cell.update(parameter_origin="assumed_circuit" if synthetic else "extracted_full_cell", EC_matrix_GHz=ec.tolist(),
                 EJ_idle_GHz=[sum(branches[index]["EJ_GHz"] for index in group) for group in groups],
                 idle_flux_Phi0=[branches[group[0]]["bias_Phi0"] for group in groups],
                 provenance={"design_sha256": digest(design), "geometry_extracted": not synthetic,
                             "synthetic": synthetic, "producer": "Synthetic fixture" if synthetic
                             else "Palace electrostatic terminated-island comparison"})
+    if "lattice_shape" in design:
+        cell["provenance"]["intended_mode_edges"] = design["topology"]
+        cell["name"] = design["design_id"]+"-electrostatic"
     if coefficients.size:
         columns = {row["label"]: values.tolist() for row, values in zip(terminals[count:], coefficients.T, strict=True)}
-        cell["drive_lines"] = {label: columns[label] for label in (f"drive_{q}" for q in qubits)}
+        line_names = [*(f"drive_{q}" for q in qubits),
+                      *dict.fromkeys(row["feedline"] for row in design.get("readout_channels", ()))]
+        cell["drive_lines"] = {label: columns[label] for label in line_names if label in columns}
         cell["provenance"]["terminal_to_charge"] = columns
         cell["provenance"]["voltage_transfer_scope"] = "Electrostatic signed coefficients at equipotential terminals"
     if design["schema"] == ASSEMBLY_DESIGN_SCHEMA:

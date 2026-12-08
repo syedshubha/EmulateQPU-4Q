@@ -9,7 +9,7 @@
     "study_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
     "backend": {"enum": ["serial", "local-process", "slurm"]},
     "workers": {"type": "integer", "minimum": 1, "maximum": 64},
-    "numerical_threads_per_worker": {"const": 1},
+    "numerical_threads_per_worker": {"type": "integer", "minimum": 1, "maximum": 256},
     "task_count": {"type": "integer", "minimum": 1},
     "task_plans": {"type": "array", "items": {"$ref": "urn:emulateqpu:schema:plan.v1.json"}},
     "per_task_estimated_peak_bytes": {"type": "array", "items": {"type": "integer", "minimum": 0}},

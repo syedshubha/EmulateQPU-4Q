@@ -65,7 +65,7 @@ uv run --locked emulateqpu run bell-request.json --output bell-run
 The compiler supports a straight-line OpenQASM 2.0 and 3.0 subset. It maps
 register indices to data labels in declaration order. It supports local
 `id`, `x`, `y`, `z`, `h`, `s`, `sdg`, `t`, `tdg`, `sx`, `sxdg`,
-`rx`, `ry`, `rz` and adjacent calibrated `cz` and `cx` gates. Terminal
+`rx`, `ry`, `rz` and `cz` and `cx` on calibrated pairs. Mid-circuit and terminal
 measurements, barriers, and OpenQASM 3 global delays with explicit time units
 are supported. External includes, custom definitions, and control flow are
 outside this subset. A measurement uses ideal dressed projectors for any
@@ -81,13 +81,103 @@ The lowered operation cap is 4096, including virtual-frame updates and
 measurement events.
 [OpenQASM 3.0 built-in instructions](https://openqasm.com/versions/3.0/language/insts.html).
 
+## Run independent circuits on the same clock
+
+The `tenants` compiler format assigns disjoint data qubits to each named circuit.
+Both circuits start at time zero. An explicit delay shifts subsequent gates on
+that circuit. The scheduler sums controls during overlap and preserves the
+carrier clock and pulse envelope across a measurement on another circuit.
+
+```json
+{"tenants": {
+  "alice": {"qubits": ["q0"], "instructions": [
+    {"gate": "sx", "qubits": ["q0"]},
+    {"gate": "measure", "qubits": ["q0"], "destination": "m"},
+    {"gate": "x", "qubits": ["q0"]},
+    {"gate": "measure", "qubits": ["q0"], "destination": "m"}]},
+  "bob": {"qubits": ["q1"], "instructions": [
+    {"gate": "x", "qubits": ["q1"]},
+    {"gate": "measure", "qubits": ["q1"], "destination": "m"}]}
+}}
+```
+
+```sh
+emulateqpu gates compile circuits.json --format tenants --output request.json
+emulateqpu plan request.json
+emulateqpu run request.json --output run
+```
+
+The file uses ordinary gate instructions on physical data labels. The compiled
+program stores ownership under `program.tenant_registers`. Repeated writes
+receive chronological event keys, such as `bits:m` and `bits:m#2`. The backend
+retains joint records. Each tenant's marginal distribution is available in
+`summary.tenant_measurements`. With `shots` set, the same field contains local
+records, counts and acquired IQ in shot order. Default tenant measurements project onto local transmon levels.
+A leakage outcome requires a measured qubit to occupy level two or above.
+Leakage confined to another tenant or coupler stays outside that outcome.
+The compiler takes isolated pulse calibrations as input. Use a simultaneous
+process characterization when reporting the fidelity of overlapping gates.
+
+The final `summary.tenant_states` reports the local populations, leakage and
+complex coherence $\rho_{10}$ for each owned qubit, tracing out all other
+retained levels. A tenant may supply `"reference_states":{"q0":{"theta_rad":1.5707963267948966,"phase_rad":0}}`
+to request the fidelity to $\cos(\theta/2)|0\rangle+e^{i\phi}\sin(\theta/2)|1\rangle$
+and the wrapped phase error. The reference uses the laboratory local basis at
+the final shared clock. Fidelity includes leakage. An unresolved coherence or
+a polar reference has no defined phase error and returns `null`.
+
+### Schedule a receiver during a peer gate
+
+In gate JSON, `measure` accepts the same `instrument` object as a program
+operation. Its response duration advances the circuit clock. Subsequent pulse
+carriers and software frames use that elapsed time. An optional `duration_ns` on
+the instruction must agree with the declared response interval. Explicit
+instruments produce individual events even for consecutive writes.
+
+For example, save these two circuits as `acquire.json`. The first circuit begins a
+2 ns acquisition during the second circuit's SX gate. The instrument values
+are illustrative. The classifier below digitizes the real quadrature at zero.
+
+```json
+{"tenants": {
+  "sensor": {"qubits": ["q0"], "instructions": [
+    {"gate": "delay", "duration_ns": 1},
+    {"gate": "measure", "qubits": ["q0"], "destination": "m",
+     "instrument": {"model": "dispersive_qnd_heterodyne", "duration_ns": 2,
+                    "classifier": {"0": {"angle_rad": 0, "threshold": 0}}}}]},
+  "logic": {"qubits": ["q1"], "instructions": [{"gate": "sx", "qubits": ["q1"]}]}
+}}
+```
+
+```sh
+emulateqpu gates compile acquire.json --format tenants --shots 16 --output acquire-request.json
+emulateqpu run acquire-request.json --output acquire-run
+```
+
+Each sensor shot has a point under `summary.tenant_measurements.sensor.iq`
+and a bit under `records`, both keyed by `bits:m`. The logic circuit has an
+empty register. A peer microwave that crosses an acquisition boundary keeps
+its original envelope, quadratures and absolute carrier phase. A single
+window can cover several successive peer microwave gates. Endpoint QND
+applies its instrument after the circuit evolves through the concurrent
+control schedule. For joint dynamics with residual photons, provide
+`program.readout_memory` on a valid chain template, set its `initial.labels`
+to one physical input and declare `shots`. Select `persistent_dispersive` and
+its receiver on the gate instruction. [Finite-Fock receiver parameters](READOUT_MEMORY.md#acquire-a-persistent-feedline-signal)
+
+Timed acquisitions use one instrument at a time. An instantaneous
+measurement may fall at either endpoint. The compiler rejects overlapping
+timed instruments, a measurement strictly inside another acquisition, and
+a window that spans the end of a peer flux gate. These cases need separate
+temporal instruments or a joint receiver model to preserve their semantics.
+
 ## Other inputs and model binding
 
 Use `--format gates` for an object with an `instructions` list, for example
 `{"instructions": [{"gate": "sx", "qubits": ["q0"]}]}`.
 Use `--format iqm --iqm-qubit QB1=q0` for a local IQM Circuit JSON file.
 The IQM adapter recognizes PRX in radians or legacy turns, CZ, barriers and
-terminal measurements.
+measurements.
 [IQM Circuit integration guide](https://docs.iqm.tech/iqm-client/integration_guide.html).
 
 Use `emulateqpu gates template` and `emulateqpu gates calibrations` to export the
@@ -391,3 +481,95 @@ calibration. The replay applies these controls to the saved mesh tables.
 uv run --locked --extra physical python reproducibility/mesh-ladder/quiet_zz.py --triangle-controls
 uv run --locked --extra physical python reproducibility/mesh-ladder/quiet_zz.py --order 3 --triangle-controls
 ```
+
+## Calibrate simultaneous gates
+
+`gates calibrate-layer` fits the combined action of disjoint X, SX and CZ gates.
+The experiment propagates every dressed computational input of the declared
+finite circuit, including all spectator configurations. Each constituent starts
+at the layer origin and retains its original pulse duration, frequency, shape
+and relative phase. The longest constituent sets the layer duration.
+
+Save a layer as `layer.json`.
+
+```json
+{"instructions": [{"gate": "cz", "qubits": ["q0", "q1"]}, {"gate": "sx", "qubits": ["q2"]}]}
+```
+
+```sh
+emulateqpu gates calibrate-layer layer.json --max-evaluations 40 --output fitted-layer.json
+emulateqpu run fitted-layer.json --output layer-run
+```
+
+The defaults use the bundled gate-demo circuit and library. Supply
+`--template` and `--calibrations` for another bound circuit and its seed
+pulses. `emulateqpu.gate_calibration.calibrate_layer(template, library, instructions)`
+returns the same runnable request in Python.
+
+At each amplitude trial the fitter evaluates unconditional average fidelity
+against the product of the ideal gates and fits one software output phase
+per data qubit. One scale factor multiplies all pulse amplitudes in each
+gate. The default bounds are 0.8 to 1.2 times the supplied amplitudes.
+`--scale-range LOW HIGH` changes these bounds. The returned request records
+the best evaluated layer, its input-resolved leakage, mean and worst leakage,
+fitted phases, amplitude scales, seed fidelity, evaluation count and
+optimizer termination under `calibration.achieved_metrics`. A run that exhausts
+its evaluation budget reports `optimizer_converged: false` and preserves its
+best measured fidelity. These figures characterize the coherent circuit
+at the supplied basis truncation.
+
+The fitter checks each propagated process against the run API's Gram and
+trace tolerances. If it needs tighter integration tolerances, the emitted
+request carries the values used to characterize the selected layer. The
+fitted frame is part of the bound program as terminal virtual-Z operations.
+
+## Multi-pole flux lines across operations and jobs
+
+Each `cell.lines` or `cell.flux_lines` entry can add a `poles` array. Each pole solves a first-order filter driven by the same command. Its `weight` contributes to the DC gain, and the weights must sum to one. For example, `"poles": [{"tau_ns": 0.2, "weight": 0.9}, {"tau_ns": 2000, "weight": 0.1}]` gives a two-microsecond tail. The outer `tau_ns` and `settling_time_constants` retain the existing pulse-duration convention. A slow pole can remain excited after that interval. The signed current-to-flux matrix routes each line's filtered signal to its couplers.
+
+The program advances these pole states through pulses, waits, measurement windows, conditional feedback and checkpoints. Each exact output branch with active pole memory has a `branch_metadata[i].flux_line_state` entry in `result.json`. Pass this object to the following job as `program.flux_line_state`. A wait at the beginning of the next job lets the residual decay through an inter-job gap. Exact branches can have different residuals after conditional flux. In finite-shot mode, select the corresponding `sampling.final_flux_line_states[i]`. Each shot starts from the declared job input. The state includes a hash of the line responses and signed transfer matrices.
+
+## Rotating-wave propagation
+
+Set `"frame": "rotating_wave"` on a microwave schedule to use a single positive carrier with static flux in a closed circuit. The solver works in the exact coupled idle eigensystem and assigns each eigenstate to the total-excitation sector carrying its largest weight. It retains the co-rotating charge couplings between adjacent sectors, preserves the full idle spectrum, and transforms every output back to the laboratory basis. Pulses with counter-rotating effects, broad bandwidth or strong multi-photon responses require a lab-frame comparison at the intended settings.
+
+Square windows use a matrix exponential. Other envelopes use adaptive integration in the rotating frame. Adding `"cache_propagator": true` retains one spectral decomposition of a constant rotating Hamiltonian for reuse on different inputs, durations and absolute clock offsets. A different generator replaces that entry. The model also retains its idle eigensystem and the most recent set of projected controls. These caches last for the lifetime of one model instance, including repeat stages and shots. The planner estimates the additional dense workspace under `rotating_workspace_bytes`. Multi-carrier or time-dependent flux windows use the lab frame.
+
+The replay below uses the seven-mode gate-demo circuit with 2,187 states, a 4.81 GHz square pulse on q0 with 0.005 GHz amplitude, one numerical thread, relative tolerance 1e−8 and absolute tolerance 1e−10. The table gives elapsed propagation time, excluding model construction. The first rotating-wave evolution builds the eigensystems. Later rows reuse them.
+
+| Duration | Inputs | Lab frame | Rotating wave | Max state-vector L2 error | Max normalized overlap loss |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 ns | 1 | 2.19 s | 5.87 s cold | 1.78e-04 | 3.15e-08 |
+| 50 ns | 1 | 10.3 s | 0.0676 s warm | 6.57e-04 | 3.04e-07 |
+| 50 ns | 16 | 38.9 s | 0.0804 s warm | 9.64e-04 | 9.07e-07 |
+| 1 µs | 16 | unmeasured | 0.0705 s warm | unmeasured | unmeasured |
+
+At 50 ns, the dressed input `1010` had the largest normalized overlap loss and the largest state-vector error. Each comparison uses the two output vectors for one dressed computational input. The loss is $1-|\langle\psi_{\rm lab}|\psi_{\rm rot}\rangle|^2/(\|\psi_{\rm lab}\|^2\|\psi_{\rm rot}\|^2)$. The L2 error retains relative and global phase. The 1 µs rotating-wave run had a maximum Gram-matrix error of 5.25e-14. Its lab-frame accuracy has not been measured. The saved JSON includes the per-input errors, exact model identity, dependency versions and precision. [Benchmark record](../reproducibility/rotating-frame/comparison.json)
+
+```sh
+uv run --locked python reproducibility/rotating-frame/compare.py
+```
+
+## Compare saved tenant states
+
+```sh
+emulateqpu compare-tenant-results baseline-run comparison-run
+```
+
+This command reads two complete, passing calibration results and prints JSON.
+Each argument can name a single-task CLI run directory, an API result
+directory, or its `result.json`. For a multi-task study, select an individual
+completed task's output directory. Saved payload checksums, device and model,
+local basis, input preparation, seed, shot count or exact mode, stage clocks,
+readout configuration, tenant registers and realized drift histories must
+agree. Pulse amplitudes and phases can differ.
+
+For each owned qubit all differences are **comparison minus baseline**.
+Positive `leakage_change` means more probability above local level one.
+`coherence_phase_change_rad` is the wrapped change of the ensemble
+lab-frame phase of `rho10`, in radians between −π and π. It is null when
+either coherence magnitude is at most 10⁻¹². Positive
+`fidelity_to_reference_change` means higher unconditional overlap with the
+shared declared pure reference. Without a declared reference that field is
+null. The comparison uses the saved final state averages. It does not report
+per-shot confidence intervals.

@@ -1,14 +1,13 @@
 """Pulse library and propagation of arbitrary state vectors (0.1.0.dev4).
 
-New module; propagate.py is unchanged and remains the reference for dressed
-computational inputs. This module adds:
+This module propagates arbitrary retained-basis inputs with schedule v2.
 
 - schedule v2 (`emulateqpu.chain.schedule.v2`):
   - several flux pulses per coupler; the line model is linear, so the delivered flux is
     idle + the sum of each pulse's line response. Shapes:
     - `raised_cosine`: the existing command and line response (propagate.delivered_flux);
-    - `sampled`: piecewise-linear command samples through the same first-order line, solved
-      exactly per segment.
+    - `sampled`: piecewise-linear command samples through the selected line response, solved
+      analytically per segment and pole.
   - microwave envelopes: square, cosine, flattop (as before), plus gaussian, drag and sampled.
 - propagate_states(model, schedule, V): evolves any D x r block of state vectors.
 
@@ -21,11 +20,11 @@ H_rf = (a n01 / 2) [I X + Q Y] at phi = 0. So Q is the in-frame Y quadrature.
 DRAG: I is the lifted Gaussian, and Q = drag_coefficient_ns * dI/dt. The first-order transmon value is about
 -1/(2 pi alpha_GHz); it is a user input and is never chosen automatically.
 
-Frames: each column is integrated in a frame rotating at its own Rayleigh-quotient energy, then rotated back. This
-is only a numerical frame; the returned states are Schrodinger-picture vectors in the retained product basis, as in
-propagate.py.
-
-Numerical model only; no hardware pulse distortion beyond the declared first-order line.
+The default lab-frame solver removes a scalar Rayleigh energy from each column
+and restores its phase. The optional single-carrier rotating-wave solver retains
+co-rotating transitions in the exact idle eigensystem. Both return laboratory
+states in the retained product basis. Physical lines use the declared transfer
+at the carrier and analytic one- or multi-pole flux responses.
 """
 from __future__ import annotations
 
@@ -38,6 +37,7 @@ from scipy.constants import elementary_charge, h
 from scipy.integrate import solve_ivp
 from scipy.sparse import csr_matrix
 
+from ..line_response import drive_coefficients
 from .model import _real, digest
 from .propagate import delivered_flux, _real_spmm, _eye
 
@@ -65,13 +65,18 @@ def _samples(x, name, lo=-1., hi=1.):
 def validate_schedule_v2(model, schedule):
     if not isinstance(schedule, dict): raise ValueError('Schedule object required')
     s = deepcopy(schedule)
-    allowed = {'schema', 'duration_ns', 'flux', 'drives', 'output_phases_rad', 'target', 'purpose'}
+    allowed = {'schema', 'duration_ns', 'flux', 'drives', 'output_phases_rad', 'target', 'purpose', 'pulse_window'}
+    allowed.update(('frame', 'cache_propagator', 'flux_line_state'))
     if set(s)-allowed: raise ValueError('Unknown schedule fields: '+str(sorted(set(s)-allowed)))
     s['schema'] = SCHEDULE_SCHEMA
     labels = model.cell['mode_labels']
     limit = 20000. if s.get('flux') or s.get('drives') else 100000.
     s['duration_ns'] = _real(s['duration_ns'], 'duration', 0., limit)
     T = s['duration_ns']
+    windowed = s.get('pulse_window', False)
+    if type(windowed) is not bool:
+        raise ValueError('pulse_window must be boolean')
+    earliest = -20000. if windowed else 0.
     flux = s.setdefault('flux', [])
     if not isinstance(flux, list) or len(flux) > 64: raise ValueError('flux must be a list of at most 64 coupler pulses')
     for f in flux:
@@ -93,7 +98,7 @@ def validate_schedule_v2(model, schedule):
                 raise ValueError('Flux pulse needs a coupler label')
             line = model.cell['lines'][f['coupler']]
             limit = .47
-        f['start_ns'] = _real(f.get('start_ns', 0.), 'flux start', 0., T)
+        f['start_ns'] = _real(f.get('start_ns', 0.), 'flux start', earliest, T)
         if f['shape'] == 'raised_cosine':
             f[amplitude] = _real(f[amplitude], 'flux command amplitude', -limit, limit)
             f['duration_ns'] = _real(f.get('duration_ns', T-f['start_ns']), 'flux duration', .01, 20000.)
@@ -105,8 +110,8 @@ def validate_schedule_v2(model, schedule):
             if abs(f[values][0]) > 1e-12 or abs(f[values][-1]) > 1e-12:
                 raise ValueError('Sampled flux commands must start and end at zero excursion')
             window = (len(f[values])-1)*f['dt_ns']+line['tau_ns']*line['settling_time_constants']
-        if f['start_ns']+window > T+1e-9: raise ValueError('Flux pulse with its settling time must fit inside the schedule')
-    if flux:
+        if not windowed and f['start_ns']+window > T+1e-9: raise ValueError('Flux pulse with its settling time must fit inside the schedule')
+    if flux or 'flux_line_state' in s:
         prep = _prepare_flux(model, s)
         grid = _flux_validation_grid(s, prep)
         for i in {row[0] for row in prep}:
@@ -134,15 +139,15 @@ def validate_schedule_v2(model, schedule):
                 raise ValueError('Drive phase reference must name a data mode')
         elif d.get('mode') not in labels:
             raise ValueError('Drive mode must be a mode label')
-        d['start_ns'] = _real(d.get('start_ns', 0.), 'drive start', 0., T)
+        d['start_ns'] = _real(d.get('start_ns', 0.), 'drive start', earliest, T)
         d['duration_ns'] = _real(d.get('duration_ns', T-d['start_ns']), 'drive duration', .01, 20000.)
-        if d['start_ns']+d['duration_ns'] > T+1e-9: raise ValueError('Microwave exceeds schedule')
+        if not windowed and d['start_ns']+d['duration_ns'] > T+1e-9: raise ValueError('Microwave exceeds schedule')
+        d['frequency_GHz'] = _real(d['frequency_GHz'], 'carrier', 0., 20.)
         limit = .5
         if physical:
-            max_coefficient = max(abs(v) for v in lines[d['line']])
+            max_coefficient = max(abs(drive_coefficients(model.cell, d['line'], d['frequency_GHz'])))
             limit = min(1e6, .5 / (VOLTAGE_TO_GHZ_PER_UV * max_coefficient)) if max_coefficient else 1e6
         d[amplitude] = _real(d[amplitude], 'drive amplitude', -limit, limit)
-        d['frequency_GHz'] = _real(d['frequency_GHz'], 'carrier', 0., 20.)
         d['phase_rad'] = _real(d.get('phase_rad', 0.), 'carrier phase')
         if d['envelope'] == 'flattop':
             d['ramp_ns'] = _real(d.get('ramp_ns', 20.), 'ramp', .01, 1000.)
@@ -155,6 +160,17 @@ def validate_schedule_v2(model, schedule):
             d['samples_I'] = _samples(d['samples_I'], 'I samples')
             d['samples_Q'] = _samples(d.get('samples_Q', [0.]*len(d['samples_I'])), 'Q samples')
             if len(d['samples_Q']) != len(d['samples_I']): raise ValueError('I and Q need the same number of samples')
+    frame = s.get('frame', 'lab')
+    if frame not in ('lab', 'rotating_wave'):
+        raise ValueError('Microwave frame must be lab or rotating_wave')
+    if type(s.get('cache_propagator', False)) is not bool:
+        raise ValueError('cache_propagator must be boolean')
+    if frame == 'rotating_wave':
+        frequencies = {d['frequency_GHz'] for d in drives}
+        if flux or s.get('flux_line_state') or len(frequencies) != 1 or 0. in frequencies:
+            raise ValueError('Rotating-wave propagation requires one positive carrier and static flux')
+    elif s.get('cache_propagator'):
+        raise ValueError('Spectral propagator caching requires the rotating_wave frame')
     nd = len(model.data_modes)
     phases = s.setdefault('output_phases_rad', [0.]*nd)
     if not isinstance(phases, list) or len(phases) != nd: raise ValueError('One output phase per data qubit')
@@ -162,23 +178,35 @@ def validate_schedule_v2(model, schedule):
     return s
 
 
+def _ramp_response(initial, source, slope, h, tau):
+    """Causal low-pass response to a linear command, stable for long poles."""
+    if not tau:
+        return source+slope*h
+    x = np.asarray(h)/tau
+    rising = -np.expm1(-x)
+    ramp = np.where(x < 1e-3, x*(.5+x*(-1/6+x*(1/24-x/120))), 1.-rising/np.where(x, x, 1.))
+    return initial*np.exp(-x) + source*rising + slope*h*ramp
+
+
 def _line_nodes(u, dt, tau, gain):
-    """Exact first-order line state x' = (gain u - x)/tau at the command nodes k dt (u piecewise linear)."""
+    """Exact first-order line state at each piecewise-linear command node."""
     u = np.asarray(u, float); x = np.zeros(len(u))
+    decay = np.exp(-dt/tau) if tau else 0.
+    source = _ramp_response(0., 1., 0., dt, tau)
+    ramp = _ramp_response(0., 0., 1./dt, dt, tau)
     for k in range(len(u)-1):
-        sl = (u[k+1]-u[k])/dt
-        x[k+1] = gain*u[k+1] if tau == 0 else gain*(u[k]+sl*dt)-gain*sl*tau+(x[k]-gain*u[k]+gain*sl*tau)*np.exp(-dt/tau)
+        x[k+1] = decay*x[k]+gain*(source*u[k]+ramp*(u[k+1]-u[k]))
     return x
 
 
 def _sampled_eval(u, x, dt, tau, gain, t):
-    """Vectorized line response at local times t (array), from node states x; the command is zero after the last node."""
+    """Vectorized filtered piecewise-linear samples and the subsequent free decay."""
     u = np.asarray(u, float); t = np.atleast_1d(np.asarray(t, float)); n = len(u)-1
     out = np.zeros_like(t)
     inside = (t > 0) & (t < n*dt)
     if inside.any():
-        k = np.minimum((t[inside]//dt).astype(int), n-1); h = t[inside]-k*dt; sl = (u[k+1]-u[k])/dt
-        out[inside] = gain*(u[k]+sl*h) if tau == 0 else gain*(u[k]+sl*h)-gain*sl*tau+(x[k]-gain*u[k]+gain*sl*tau)*np.exp(-h/tau)
+        k = np.minimum((t[inside]//dt).astype(int), n-1)
+        out[inside] = _ramp_response(x[k], gain*u[k], gain*(u[k+1]-u[k])/dt, t[inside]-k*dt, tau)
     after = t >= n*dt
     if after.any(): out[after] = 0. if tau == 0 else x[-1]*np.exp(-(t[after]-n*dt)/tau)
     return out
@@ -187,6 +215,14 @@ def _sampled_eval(u, x, dt, tau, gain, t):
 def _prepare_flux(model, s):
     """Convert each physical current to signed flux commands in every coupled mode."""
     labels = model.cell['mode_labels']; prep = []
+    from .flux_memory import inventory, state_values
+    slots = inventory(model.cell)
+    positions = {key: j for j, key in enumerate(slots)}
+    initial = state_values(model.cell, slots, s.get('flux_line_state'))
+    for slot, (key, tau) in enumerate(slots.items()):
+        if initial[slot]:
+            prep.append((labels.index(key[2]), {'shape': 'decay', 'start_ns': 0., 'value_Phi0': initial[slot]},
+                         {'tau_ns': tau, 'pole_slot': slot}, None))
     for f in s['flux']:
         if 'line' in f:
             line = model.cell['flux_lines'][f['line']]
@@ -205,10 +241,36 @@ def _prepare_flux(model, s):
                     pulse['samples_Phi0'] = [scale*v for v in f['samples_mA']]
                 else:
                     pulse['amplitude_Phi0'] = scale*f['amplitude_mA']
-            nodes = (_line_nodes(pulse['samples_Phi0'], pulse['dt_ns'], line['tau_ns'], line['gain'])
-                     if pulse['shape'] == 'sampled' else None)
-            prep.append((labels.index(coupler), pulse, line, nodes))
+            recipes = [line]
+            if 'poles' in line:
+                source = 'line' if 'line' in f else 'coupler'
+                recipes = [{**line, 'tau_ns': pole['tau_ns'], 'gain': line['gain']*pole['weight'],
+                            'pole_slot': positions[(source, f[source], coupler, k)],
+                            'command_tail_ns': line['tau_ns']*line['settling_time_constants']}
+                           for k, pole in enumerate(line['poles'])]
+            mode = labels.index(coupler)
+            for recipe in recipes:
+                nodes = (_line_nodes(pulse['samples_Phi0'], pulse['dt_ns'], recipe['tau_ns'], recipe['gain'])
+                         if pulse['shape'] == 'sampled' else None)
+                prep.append((mode, pulse, recipe, nodes))
+                if pulse['start_ns'] < 0. and 'pole_slot' in recipe and 'flux_line_state' in s:
+                    # A windowed command already contributed its first part to
+                    # the incoming state. Subtract that homogeneous solution.
+                    past = _scalar_flux_response(pulse, recipe, nodes)(0.)
+                    prep.append((mode, {'shape': 'decay', 'value_Phi0': -past, 'start_ns': 0.}, recipe, None))
     return prep
+
+
+def final_flux_line_state(model, schedule):
+    from .flux_memory import inventory, make_state
+    slots = inventory(model.cell)
+    if not slots:
+        return None
+    values = [0.]*len(slots)
+    for _, pulse, line, nodes in _prepare_flux(model, schedule):
+        if 'pole_slot' in line:
+            values[line['pole_slot']] += _scalar_flux_response(pulse, line, nodes)(schedule['duration_ns'])
+    return make_state(model.cell, values)
 
 
 def _flux_validation_grid(schedule, prep):
@@ -216,7 +278,9 @@ def _flux_validation_grid(schedule, prep):
     segments = [np.linspace(0., duration, 20001), integration_boundaries(schedule)]
     for _, pulse, line, _ in prep:
         start = pulse['start_ns']
-        if pulse['shape'] == 'sampled':
+        if pulse['shape'] == 'decay':
+            end = 0.
+        elif pulse['shape'] == 'sampled':
             end = (len(pulse['samples_Phi0'])-1)*pulse['dt_ns']
             segments.append(start+pulse['dt_ns']*np.arange(0, len(pulse['samples_Phi0'])-.5, .25))
         else:
@@ -233,9 +297,12 @@ def _delivered_array(model, prep, i, t):
         if j != i: continue
         u = t-f['start_ns']; on = u >= 0
         if not on.any(): continue
-        if nodes is None:
+        if f['shape'] == 'decay':
+            phi[on] += f['value_Phi0']*np.exp(-u[on]/line['tau_ns'])
+        elif nodes is None:
             phi[on] += delivered_flux(u[on], f['amplitude_Phi0'], f['duration_ns'], idle=0., tau_ns=line['tau_ns'], gain=line['gain'],
-                                      settling=line['settling_time_constants'], rise_fraction=line['rise_fraction'])
+                                      settling=line['settling_time_constants'], rise_fraction=line['rise_fraction'],
+                                      command_tail_ns=line.get('command_tail_ns'))
         else:
             phi[on] += _sampled_eval(f['samples_Phi0'], nodes, f['dt_ns'], line['tau_ns'], line['gain'], u[on])
     return phi
@@ -277,10 +344,10 @@ def _microwave_at_time(model, s, t, t0):
         arg = 2*np.pi*d['frequency_GHz']*(t+t0)+d['phase_rad']
         envelope = I*np.cos(arg)+Q*np.sin(arg)
         if 'line' in d:
-            voltage = d['amplitude_uV']*envelope*VOLTAGE_TO_GHZ_PER_UV
-            for i, coefficient in enumerate(model.cell['drive_lines'][d['line']]):
+            voltage = d['amplitude_uV']*VOLTAGE_TO_GHZ_PER_UV*(I-1j*Q)*np.exp(1j*arg)
+            for i, coefficient in enumerate(drive_coefficients(model.cell, d['line'], d['frequency_GHz'])):
                 if coefficient:
-                    mw[i] = mw.get(i, 0.)+coefficient*voltage
+                    mw[i] = mw.get(i, 0.)+float((coefficient*voltage).real)
         else:
             i = labels.index(d['mode'])
             mw[i] = mw.get(i, 0.)+d['amplitude_GHz']*envelope
@@ -294,12 +361,20 @@ def _compile_microwaves(model, drives):
     labels = model.cell['mode_labels']
     for drive in drives:
         if 'line' in drive:
-            key = drive['line']
-            if key not in operators:
-                transfer = model.cell['drive_lines'][key]
-                operators[key] = sum((factor*model.charge_ops[i] for i, factor in enumerate(transfer) if factor),
-                                     start=csr_matrix(model.H.shape)).tocsr()
+            line = drive['line']
+            frequency = drive['frequency_GHz']
+            transfer = drive_coefficients(model.cell, line, frequency)
             amplitude = drive['amplitude_uV']*VOLTAGE_TO_GHZ_PER_UV
+            for part, factors in enumerate((transfer.real, transfer.imag)):
+                if not amplitude or not np.any(factors):
+                    continue
+                key = (line, frequency, part) if isinstance(model.cell['drive_lines'][line], dict) else line
+                if key not in operators:
+                    operators[key] = sum((factor*model.charge_ops[i] for i, factor in enumerate(factors) if factor),
+                                         start=csr_matrix(model.H.shape)).tocsr()
+                phased = {**drive, 'phase_rad': drive['phase_rad']+np.pi/2} if part else drive
+                pulses.append((key, phased, amplitude, 2*np.pi*frequency))
+            continue
         else:
             key = labels.index(drive['mode'])
             operators[key] = model.charge_ops[key]
@@ -366,10 +441,12 @@ def integration_boundaries(schedule):
 
 def _scalar_flux_response(pulse, line, nodes):
     """Compile an exact first-order response for evaluation at scalar solver times."""
-    from math import cos, exp, pi, sin
+    from math import cos, exp, expm1, pi, sin
 
     start = pulse['start_ns']
     tau = line['tau_ns']
+    if pulse['shape'] == 'decay':
+        return lambda t: pulse['value_Phi0']*exp(-t/tau)
     gain = line['gain']
     if nodes is not None:
         values = pulse['samples_Phi0']
@@ -377,8 +454,7 @@ def _scalar_flux_response(pulse, line, nodes):
         count = len(values)-1
         ends = count*dt
         slopes = np.diff(values)*(gain/dt)
-        offsets = gain*np.asarray(values[:-1])-slopes*tau
-        transients = nodes[:-1]-offsets
+        sources = gain*np.asarray(values[:-1])
 
         def sampled(t):
             t -= start
@@ -388,13 +464,18 @@ def _scalar_flux_response(pulse, line, nodes):
                 return nodes[-1]*exp(-(t-ends)/tau) if tau else 0.
             k = min(int(t/dt), count-1)
             h = t-k*dt
-            value = offsets[k]+slopes[k]*h
-            return value+transients[k]*exp(-h/tau) if tau else value
+            if not tau:
+                return sources[k]+slopes[k]*h
+            ratio = h/tau
+            rising = -expm1(-ratio)
+            ramp = (ratio*(.5+ratio*(-1/6+ratio*(1/24-ratio/120))) if ratio < 1e-3 else
+                    1.-rising/ratio)
+            return nodes[k]*exp(-ratio)+sources[k]*rising+slopes[k]*h*ramp
 
         return sampled
 
     amplitude = pulse['amplitude_Phi0']
-    duration = pulse['duration_ns']-tau*line['settling_time_constants']
+    duration = pulse['duration_ns']-line.get('command_tail_ns', tau*line['settling_time_constants'])
     rise = duration*line['rise_fraction']
     fall = duration-rise
     frequency = pi/rise
@@ -417,10 +498,10 @@ def _scalar_flux_response(pulse, line, nodes):
 
     def edge(t, initial, coefficient):
         decay = exp(-t/tau)
-        return initial*decay+half*(1.-decay)+coefficient*(cos(frequency*t)+a*sin(frequency*t)-decay)
+        return initial*decay-half*expm1(-t/tau)+coefficient*(cos(frequency*t)+a*sin(frequency*t)-decay)
 
     at_rise = edge(rise, 0., -harmonic)
-    at_fall = 2.*half+(at_rise-2.*half)*exp(-(fall-rise)/tau)
+    at_fall = at_rise*exp(-(fall-rise)/tau)-2.*half*expm1(-(fall-rise)/tau)
     at_end = edge(rise, at_fall, harmonic)
 
     def filtered(t):
@@ -430,7 +511,7 @@ def _scalar_flux_response(pulse, line, nodes):
         if t < rise:
             return edge(t, 0., -harmonic)
         if t < fall:
-            return 2.*half+(at_rise-2.*half)*exp(-(t-rise)/tau)
+            return at_rise*exp(-(t-rise)/tau)-2.*half*expm1(-(t-rise)/tau)
         if t < duration:
             return edge(t-fall, at_fall, harmonic)
         return at_end*exp(-(t-duration)/tau)
@@ -450,16 +531,16 @@ def _compiled_flux(model, entries):
 def _flux_line_edges(prepared):
     edges = []
     for _, pulse, line, nodes in prepared:
-        if nodes is None:
-            command = pulse['duration_ns']-line['tau_ns']*line['settling_time_constants']
+        if nodes is None and pulse['shape'] != 'decay':
+            command = pulse['duration_ns']-line.get('command_tail_ns', line['tau_ns']*line['settling_time_constants'])
             rise = command*line['rise_fraction']
             start = pulse['start_ns']
             edges.extend((start+rise, start+command-rise, start+command))
     return edges
 
 
-def _idle_states(model, V, times, states):
-    """Exact retained-space idle evolution, sharing spectral blocks across program stages."""
+def _idle_spectral_blocks(model):
+    """Share the exact idle parity eigensystems across program stages."""
     from scipy.linalg import eigh
 
     blocks = getattr(model, '_idle_spectral_blocks', None)
@@ -471,6 +552,12 @@ def _idle_states(model, V, times, states):
                 energies, vectors = eigh(model.H[rows][:, rows].toarray(), driver='evd')
                 blocks.append((rows, energies, vectors))
         model._idle_spectral_blocks = blocks
+    return blocks
+
+
+def _idle_states(model, V, times, states):
+    """Exact retained-space idle evolution on arbitrary columns."""
+    blocks = _idle_spectral_blocks(model)
     states[0] = V
     for rows, energies, vectors in blocks:
         local = V[rows]
@@ -822,13 +909,19 @@ def propagate_states(model, schedule, V, *, rtol=1e-10, atol=1e-12, samples=2, k
         return np.where(nrm > 0, num/np.where(nrm > 0, nrm, 1.), 0.)
 
     edges = np.union1d(integration_boundaries(s), _flux_line_edges(prepared_flux))
-    edges = edges[edges <= T]
+    edges = edges[(edges >= 0.) & (edges <= T)]
     Y = np.zeros((len(times), *V.shape), complex)
     nfev = 0
     exact_idle_segments = 0
     carrier = max((d['frequency_GHz'] for d in s['drives']), default=0.)
     max_step = min(T, 1/(CARRIER_STEPS_PER_CYCLE*carrier)) if carrier > 0 else T
-    if bath is not None:
+    if s.get('frame') == 'rotating_wave':
+        if bath is not None:
+            raise ValueError('Rotating-wave propagation requires a closed circuit')
+        from .rotating import propagate_rotating
+        Y, nfev, cache_hits = propagate_rotating(model, s, V, times, t0, pulses, microwave_operators, rtol, atol)
+        engine = 'single-carrier dressed excitation-number rotating-wave approximation'
+    elif bath is not None:
         from .noise import evolve_idle_trajectories, evolve_trajectories
 
         columns = r if trajectory_columns is None else trajectory_columns
@@ -926,5 +1019,6 @@ def propagate_states(model, schedule, V, *, rtol=1e-10, atol=1e-12, samples=2, k
         out['trajectory_count'] = active
     if exact_idle_segments:
         out['exact_idle_segments'] = exact_idle_segments
+    if s.get('frame') == 'rotating_wave': out['propagator_cache_hits'] = cache_hits
     if keep_states: out['states'] = Y
     return out

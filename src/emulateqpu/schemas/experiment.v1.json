@@ -123,7 +123,9 @@
           "required": ["poles"],
           "properties": {
             "poles": {"type": "array", "minItems": 1, "maxItems": 4},
-            "representation": {"enum": ["fock_density", "coherent_dressed"]},
+            "representation": {"enum": ["fock_density", "coherent_dressed", "fock_trajectory"]},
+            "shared_feedline": {"type": "object"},
+            "step_ns": {"type": "number", "minimum": 1e-6, "maximum": 1},
             "projection_amplitude_tolerance": {"type": "number", "minimum": 1e-12, "maximum": 0.01},
             "spectator_gates": {
               "type": "object",
@@ -147,14 +149,29 @@
         "null"
       ]
     },
+    "drift": {
+      "type": "object",
+      "required": ["model", "scope", "frequency_band_Hz", "interval_s", "rms"],
+      "properties": {
+        "model": {"const": "band_limited_1_over_f"},
+        "scope": {"enum": ["job", "shot"]},
+        "seed": {"type": "integer", "minimum": 0},
+        "start_index": {"type": "integer", "minimum": 0},
+        "tones": {"type": "integer", "minimum": 4, "maximum": 4096},
+        "frequency_band_Hz": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number", "exclusiveMinimum": 0}},
+        "interval_s": {"type": "number", "exclusiveMinimum": 0},
+        "rms": {"type": "object", "minProperties": 1, "additionalProperties": {"type": "object", "minProperties": 1,
+                "additionalProperties": {"type": "number", "minimum": 0}}}
+      },
+      "additionalProperties": false
+    },
     "noise": {
       "oneOf": [
         {"type": "null"},
         {
           "type": "object",
-          "required": ["model"],
           "properties": {
-            "model": {"const": "local_markov_trajectories"},
+            "model": {"enum": ["local_markov_trajectories", "dressed_markov_trajectories"]},
             "trajectories": {"type": "integer", "minimum": 1, "maximum": 1024},
             "modes": {
               "type": "object",
@@ -225,7 +242,7 @@
           "exclusiveMinimum": 0
         },
         "numerical_threads": {
-          "const": 1
+          "type": "integer", "minimum": 1, "maximum": 256
         },
         "max_branches": {
           "type": "integer",
@@ -264,12 +281,14 @@
         "null"
       ]
     },
+    "backend_calibration": {"type": "object"},
     "calibration": {
       "type": [
         "object",
         "null"
       ]
     },
+    "shots": {"type": "integer", "minimum": 1},
     "seed": {
       "type": "integer",
       "minimum": 0,

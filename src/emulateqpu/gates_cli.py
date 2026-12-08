@@ -14,6 +14,7 @@ def add_parser(commands):
         ('calibrations', 'Write the bundled coherent pulse calibrations'),
         ('demo', 'Compile one bundled gate for process-level replay'),
         ('calibrate', 'Fit or recharacterize one coherent gate pulse'),
+        ('calibrate-layer', 'Fit one simultaneous layer on its full dressed process'),
         ('compile', 'Compile logical gate JSON, QASM, or IQM Circuit JSON'),
     ):
         command = sub.add_parser(name, help=description)
@@ -44,12 +45,19 @@ def add_parser(commands):
             control.add_argument('--flux-line', help='Physical current line for CZ')
             control.add_argument('--coupler', help='Direct SQUID flux control for CZ')
             command.add_argument('--fit-duration', action='store_true', help='Tune CZ duration at fixed amplitude')
+        elif name == 'calibrate-layer':
+            command.add_argument('layer', type=Path, help='JSON object containing simultaneous gate instructions')
+            command.add_argument('--template', type=Path)
+            command.add_argument('--calibrations', type=Path)
+            command.add_argument('--max-evaluations', type=int, default=40)
+            command.add_argument('--scale-range', nargs=2, type=float, default=(.8, 1.2), metavar=('LOW', 'HIGH'))
         elif name == 'compile':
             command.add_argument('circuit', type=Path)
-            command.add_argument('--format', choices=['qasm', 'gates', 'iqm'], default='qasm')
+            command.add_argument('--format', choices=['qasm', 'gates', 'iqm', 'tenants'], default='qasm')
             command.add_argument('--template', type=Path)
             command.add_argument('--calibrations', type=Path)
             command.add_argument('--initial-bits', help='One selected dressed input instead of the full coherent process')
+            command.add_argument('--shots', type=int, help='Sample this many physical histories from the selected input')
             command.add_argument('--iqm-qubit', action='append', default=[], metavar='IQM_LABEL=DATA_LABEL')
 
 
@@ -84,6 +92,14 @@ def run_command(args):
         value = low_zz_demo_request() if args.low_zz else (template or gate_demo_request())
     elif args.gates_command == 'calibrations':
         value = demo_calibrations(low_zz_cz=args.low_zz_cz, excitation_cap=args.excitation_cap)
+    elif args.gates_command == 'calibrate-layer':
+        from .gate_calibration import calibrate_layer
+        layer = read_json(args.layer)
+        if not isinstance(layer, dict) or set(layer) != {'instructions'}:
+            raise ValueError('Expected an object with a simultaneous instructions list')
+        value = calibrate_layer(read_json(args.template) if args.template else gate_demo_request(),
+                                read_json(args.calibrations) if args.calibrations else demo_calibrations(),
+                                layer['instructions'], max_evaluations=args.max_evaluations, scale_range=args.scale_range)
     elif args.gates_command in ('demo', 'calibrate'):
         count = 2 if args.gate == 'cz' else 1
         if args.gates_command == 'calibrate':
@@ -104,6 +120,10 @@ def run_command(args):
         template = read_json(args.template) if args.template else gate_demo_request()
         cell = template['device']['cell']
         labels = [q for q, r in zip(cell['mode_labels'], cell['mode_roles']) if r == 'data']
+        if args.shots is not None:
+            template['shots'] = args.shots
+            template['initial']['labels'] = [args.initial_bits or '0'*len(labels)]
+            template['metrics'] = None
         if args.iqm_qubit and args.format != 'iqm':
             raise ValueError('--iqm-qubit requires --format iqm')
         if args.format == 'qasm':
@@ -117,9 +137,16 @@ def run_command(args):
                     raise ValueError('--iqm-qubit requires unique IQM_LABEL=DATA_LABEL pairs')
                 mapping[external] = data
             instructions = parse_iqm(read_json(args.circuit), labels, mapping=mapping)
+        elif args.format == 'tenants':
+            from .tenants import compile_tenants
+            if args.template is None:
+                # Overlapping drives on the demo can exceed its single-gate Gram error budget.
+                template['solver'].update(rtol=1e-9, atol=1e-11)
+            value = compile_tenants(template, library, read_json(args.circuit)['tenants'], initial_bits=args.initial_bits)
         else:
             instructions = read_json(args.circuit)['instructions']
-        value = compile_gates(template, library, instructions, initial_bits=args.initial_bits)
+        if args.format != 'tenants':
+            value = compile_gates(template, library, instructions, initial_bits=args.initial_bits)
     atomic_json(args.output, value)
     return {'status': 'PASS', 'output': str(args.output),
             'operations': len(value['program']['operations']) if 'program' in value else None}
