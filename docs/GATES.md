@@ -9,6 +9,10 @@ exchange at idle. The demonstration takes its circuit topology from this
 principle. Its charging and junction parameters are assumed.
 [Sung et al., Phys. Rev. X 11, 021058 (2021)](https://doi.org/10.1103/PhysRevX.11.021058).
 
+For an Eagle-style native ECR gate, the bundled reference uses two
+directly coupled fixed-frequency transmons. It includes both the physical
+echo and the output software frames. [ECR model and replay](ECR.md)
+
 The model retains three local levels for each of the seven modes and uses
 all 2,187 product states. Bare qubit–coupler exchange is 125 MHz. Direct
 exchange is about 12 MHz. The idle nearest-neighbor dressed ZZ magnitude
@@ -65,9 +69,10 @@ uv run --locked emulateqpu run bell-request.json --output bell-run
 The compiler supports a straight-line OpenQASM 2.0 and 3.0 subset. It maps
 register indices to data labels in declaration order. It supports local
 `id`, `x`, `y`, `z`, `h`, `s`, `sdg`, `t`, `tdg`, `sx`, `sxdg`,
-`rx`, `ry`, `rz` and `cz` and `cx` on calibrated pairs. Mid-circuit and terminal
+`rx`, `ry`, `rz` and the two-qubit gates `cz`, `cx` and directed `ecr` on calibrated pairs. Mid-circuit and terminal
 measurements, barriers, and OpenQASM 3 global delays with explicit time units
-are supported. External includes, custom definitions, and control flow are
+are supported. The parser recognizes Qiskit's standard exported ECR declaration.
+Other custom definitions, external includes, and control flow are
 outside this subset. A measurement uses ideal dressed projectors for any
 subset of the data qubits. Each outcome projects onto
 the sum of the dressed states that agree on the measured bits. This preserves

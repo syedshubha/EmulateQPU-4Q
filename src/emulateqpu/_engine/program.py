@@ -108,7 +108,7 @@ def _condition_ok(cond, record):
 def _frame_schedule(model, schedule, frame):
     s = deepcopy(schedule); labels = model.cell['mode_labels']
     for d in s.get('drives', []):
-        reference = d.get('mode', d.get('phase_reference'))
+        reference = d.get('phase_reference', d.get('mode'))
         if reference is not None and labels.index(reference) in model.data_modes:
             i = labels.index(reference)
             d['phase_rad'] = d.get('phase_rad', 0.)-float(frame[model.data_modes.index(i)])

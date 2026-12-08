@@ -60,6 +60,12 @@ weights and a 1 kHz maximum frequency residual, and records the before/after
 gaps, residuals and retained dimension in `cell.provenance.junction_refit`.
 The top-level `backend_calibration` record stores the snapshot digest, mapping
 and measured values. Frequency refits invalidate the old gate binding.
+Mapped ECR entries from IBM's `gates` list appear in
+`backend_calibration.ecr_gates` with ordered physical and local operands,
+the reported duration in ns and the reported gate error where available.
+The coherent ECR fit records the matching directed edge as
+`gates[].backend_reference`. Its pulse shape and coherent fidelity are
+model predictions. [Fixed-frequency ECR reference](ECR.md)
 Lifetime-only imports preserve the circuit and its coherent gate-library
 binding.
 The mean readout error is recorded as a reference. Calibrating the IQ receiver

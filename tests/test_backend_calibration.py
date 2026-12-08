@@ -48,3 +48,18 @@ class BackendFrequencyFit(TestCase):
         self.assertEqual(source['calibration'], request['calibration'])
         self.assertEqual(request['noise']['modes']['q0']['T1_ns'], 20000.)
         self.assertEqual(request['backend_calibration']['mapping'], {'q0': 0})
+
+    def test_ecr_properties_preserve_direction_and_reported_units(self):
+        qubits = {'0': {'t1_s': 20e-6}, '1': {'t1_s': 21e-6}}
+        edge = {'gate': 'ecr', 'qubits': [1, 0], 'parameters': [
+            {'name': 'gate_length', 'unit': 'µs', 'value': .42},
+            {'name': 'gate_error', 'unit': '', 'value': .008}]}
+        data = {'qubits': qubits, 'gates': [edge, {**edge, 'qubits': [1, 2]}]}
+        mapping = {'q0': 0, 'q1': 1}
+        result = import_backend_calibration(self.template, data, mapping)
+        self.assertEqual(result['backend_calibration']['ecr_gates'], [
+            {'qubits': ['q1', 'q0'], 'physical_qubits': [1, 0], 'duration_ns': 420., 'reported_gate_error': .008}])
+        self.assertEqual(calibration_binding(result), calibration_binding(self.template))
+        data['gates'].append(edge)
+        with self.assertRaisesRegex(ValueError, 'Duplicate'):
+            import_backend_calibration(self.template, data, mapping)

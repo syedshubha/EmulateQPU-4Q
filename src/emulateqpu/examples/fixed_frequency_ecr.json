@@ -1,0 +1,334 @@
+{
+  "binding_sha256": "414ac753fe449d5a96b160ce9caf95098dfde17113ffc3d3db11b23bc8bd2e86",
+  "data_labels": [
+    "q0",
+    "q1"
+  ],
+  "gates": [
+    {
+      "gate": "ecr",
+      "metrics": {
+        "average_gate_fidelity_unconditional": 0.9943425290189765,
+        "computational_offdiagonal_probability": 0.9945916688701228,
+        "dimensions": [
+          4,
+          4
+        ],
+        "dressed_process_lab_frame": {
+          "imag": [
+            [
+              -0.006954927632641784,
+              -0.03453911848214274,
+              -0.6951115044593642,
+              0.14735328593444746
+            ],
+            [
+              0.017807694571816336,
+              0.030812796476695548,
+              -0.19532482511377405,
+              -0.6793568029386451
+            ],
+            [
+              0.7071007902459499,
+              -0.06984929421383704,
+              -0.023269747036261945,
+              -0.0035835118475099044
+            ],
+            [
+              -0.39242950501195123,
+              0.5851962405484094,
+              0.0063872154013981846,
+              -0.005632211300968033
+            ]
+          ],
+          "real": [
+            [
+              -0.03631662430960727,
+              -0.025928977556630824,
+              0.14843612816724142,
+              0.6836043168530093
+            ],
+            [
+              0.03954849732882112,
+              -0.03825477742179609,
+              0.6736266772851269,
+              -0.19896204582649105
+            ],
+            [
+              0.07281160197554654,
+              0.6977954543303738,
+              0.009231754792879306,
+              0.006575316043621215
+            ],
+            [
+              0.5787390552224896,
+              0.3984229055346329,
+              -0.004495967025745404,
+              0.08224087470838032
+            ]
+          ]
+        },
+        "encoding_labels": [
+          "00",
+          "01",
+          "10",
+          "11"
+        ],
+        "fixed_waveform_basis_checks": {
+          "reference_dimensions": [
+            4,
+            4
+          ],
+          "reference_ncut": 24,
+          "runs": [
+            {
+              "average_gate_fidelity_unconditional": 0.9943429926853689,
+              "local_levels": 5,
+              "mean_leakage": 0.0026080999766200375,
+              "ncut": 24,
+              "phase_aligned_process_rms": 8.261977675318538e-05,
+              "process_gram_error": 1.092973434611092e-08,
+              "worst_input_leakage": 0.003009808402951397
+            },
+            {
+              "average_gate_fidelity_unconditional": 0.9943429926855419,
+              "local_levels": 5,
+              "mean_leakage": 0.002608099976602718,
+              "ncut": 32,
+              "phase_aligned_process_rms": 8.26198107406772e-05,
+              "process_gram_error": 1.0929726663345364e-08,
+              "worst_input_leakage": 0.0030098084029441807
+            },
+            {
+              "average_gate_fidelity_unconditional": 0.9943435552132524,
+              "local_levels": 6,
+              "mean_leakage": 0.00260755912394961,
+              "ncut": 24,
+              "phase_aligned_process_rms": 8.505374686159353e-05,
+              "process_gram_error": 1.311480037415672e-08,
+              "worst_input_leakage": 0.0030088316532375092
+            }
+          ],
+          "scope": "Identical emitted pulse amplitudes, frequencies, times and four-level output frame. RMS is the Frobenius norm of the global-phase-aligned projected process difference divided by sqrt(4)."
+        },
+        "input_columns": 4,
+        "leakage_per_input": [
+          0.0025186667610117563,
+          0.0027290094020839817,
+          0.0021743079032627843,
+          0.0030092261105986173
+        ],
+        "mean_leakage": 0.0026078025442392017,
+        "optimizer_converged": true,
+        "process_gram_error": 8.748587950137555e-09,
+        "rotating_wave_evaluations": 132,
+        "rotating_wave_fidelity": 0.9943450650823646,
+        "worst_input_leakage": 0.0030092261105986173,
+        "worst_state_leakage": 0.008854733108303758
+      },
+      "output_phases_rad": [
+        2.82870400378461,
+        -0.49525744541701905
+      ],
+      "pulse_sha256": "0d4410dbf12fd2dc204caa34161631d5c2e8f3f06e11428e0d046cef699c8783",
+      "qubits": [
+        "q0",
+        "q1"
+      ],
+      "schedule": {
+        "drives": [
+          {
+            "amplitude_GHz": -0.012575575112329063,
+            "duration_ns": 80.0,
+            "envelope": "flattop",
+            "frequency_GHz": 4.980560920118451,
+            "mode": "q0",
+            "phase_rad": -0.37453286676696046,
+            "phase_reference": "q1",
+            "ramp_ns": 15.0,
+            "start_ns": 0.0
+          },
+          {
+            "amplitude_GHz": 0.00232179990537298,
+            "duration_ns": 80.0,
+            "envelope": "flattop",
+            "frequency_GHz": 4.980560920118451,
+            "mode": "q1",
+            "phase_rad": -0.37453286676696046,
+            "phase_reference": "q1",
+            "ramp_ns": 15.0,
+            "start_ns": 0.0
+          },
+          {
+            "amplitude_GHz": 0.01591740770282388,
+            "duration_ns": 40.0,
+            "envelope": "flattop",
+            "frequency_GHz": 5.1327490084224205,
+            "mode": "q0",
+            "phase_rad": 0.0,
+            "phase_reference": "q0",
+            "ramp_ns": 12.0,
+            "start_ns": 80.0
+          },
+          {
+            "amplitude_GHz": 0.012575575112329063,
+            "duration_ns": 80.0,
+            "envelope": "flattop",
+            "frequency_GHz": 4.980560920118451,
+            "mode": "q0",
+            "phase_rad": 0.16491807640067985,
+            "phase_reference": "q1",
+            "ramp_ns": 15.0,
+            "start_ns": 120.0
+          },
+          {
+            "amplitude_GHz": -0.00232179990537298,
+            "duration_ns": 80.0,
+            "envelope": "flattop",
+            "frequency_GHz": 4.980560920118451,
+            "mode": "q1",
+            "phase_rad": 0.16491807640067985,
+            "phase_reference": "q1",
+            "ramp_ns": 15.0,
+            "start_ns": 120.0
+          }
+        ],
+        "duration_ns": 200.0
+      }
+    },
+    {
+      "gate": "x",
+      "metrics": {
+        "average_gate_fidelity_unconditional": 0.9939054960827752,
+        "input_columns": 4,
+        "mean_leakage": 3.8048875938834215e-07,
+        "worst_input_leakage": 7.73040592760843e-07
+      },
+      "output_phases_rad": [
+        -1.0272940010500287,
+        3.072567217913548
+      ],
+      "pulse_sha256": "1680c825d3fbadf3d20b87e728420abc0742e36706f8c7ba68db9a25843baa79",
+      "qubits": [
+        "q0"
+      ],
+      "schedule": {
+        "drives": [
+          {
+            "amplitude_GHz": 0.039058847171685895,
+            "drag_coefficient_ns": 0.5611762497834533,
+            "duration_ns": 24.0,
+            "envelope": "drag",
+            "frequency_GHz": 5.131812494107592,
+            "mode": "q0",
+            "phase_rad": -0.0,
+            "sigma_ns": 4.8
+          }
+        ],
+        "duration_ns": 24.0
+      }
+    },
+    {
+      "gate": "sx",
+      "metrics": {
+        "average_gate_fidelity_unconditional": 0.9935402805194757,
+        "input_columns": 4,
+        "mean_leakage": 1.0588729193461432e-07,
+        "worst_input_leakage": 2.4586503066803544e-07
+      },
+      "output_phases_rad": [
+        2.3591167210452335,
+        2.5604726815946215
+      ],
+      "pulse_sha256": "874e515608960f320eb2580a1dc5e5eb7406ed0068f153ae797e085cdef0cb6a",
+      "qubits": [
+        "q0"
+      ],
+      "schedule": {
+        "drives": [
+          {
+            "amplitude_GHz": 0.02348465529414816,
+            "drag_coefficient_ns": 0.5611762497834533,
+            "duration_ns": 20.0,
+            "envelope": "drag",
+            "frequency_GHz": 5.131812494107592,
+            "mode": "q0",
+            "phase_rad": -0.03678537904702765,
+            "sigma_ns": 4.0
+          }
+        ],
+        "duration_ns": 20.0
+      }
+    },
+    {
+      "gate": "x",
+      "metrics": {
+        "average_gate_fidelity_unconditional": 0.9936968597223398,
+        "input_columns": 4,
+        "mean_leakage": 4.29178481083925e-05,
+        "worst_input_leakage": 8.474123249913035e-05
+      },
+      "output_phases_rad": [
+        -1.0272999091697592,
+        3.0725672866530913
+      ],
+      "pulse_sha256": "df7c1d046874f68a7082e256f886e08bcb196063316e8a09f97ebf39cc896014",
+      "qubits": [
+        "q1"
+      ],
+      "schedule": {
+        "drives": [
+          {
+            "amplitude_GHz": 0.039635165674576534,
+            "drag_coefficient_ns": 0.5586026698480386,
+            "duration_ns": 24.0,
+            "envelope": "drag",
+            "frequency_GHz": 4.979624405803623,
+            "mode": "q1",
+            "phase_rad": -1.2246467991473535e-16,
+            "sigma_ns": 4.8
+          }
+        ],
+        "duration_ns": 24.0
+      }
+    },
+    {
+      "gate": "sx",
+      "metrics": {
+        "average_gate_fidelity_unconditional": 0.993393160910436,
+        "input_columns": 4,
+        "mean_leakage": 5.254564938939055e-06,
+        "worst_input_leakage": 1.0373223172099877e-05
+      },
+      "output_phases_rad": [
+        2.285509395948363,
+        2.6338386440494252
+      ],
+      "pulse_sha256": "2638166d855052382dfed35ea636193e8af7145378ccf7cd497e93b66e6ed196",
+      "qubits": [
+        "q1"
+      ],
+      "schedule": {
+        "drives": [
+          {
+            "amplitude_GHz": 0.023833075118383385,
+            "drag_coefficient_ns": 0.5586026698480386,
+            "duration_ns": 20.0,
+            "envelope": "drag",
+            "frequency_GHz": 4.979624405803623,
+            "mode": "q1",
+            "phase_rad": -0.036663301880177364,
+            "sigma_ns": 4.0
+          }
+        ],
+        "duration_ns": 20.0
+      }
+    }
+  ],
+  "idle_frequencies_GHz": [
+    5.131812494107592,
+    4.979624405803623
+  ],
+  "schema": "emulateqpu.gate-library.v1",
+  "source": "Coherent full-carrier fixed-frequency pair calibration of ordered ECR and individual X/SX gates"
+}

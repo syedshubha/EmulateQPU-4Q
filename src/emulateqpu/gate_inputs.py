@@ -57,11 +57,30 @@ def _broadcast(gate, operands):
     return zip(*(group * size if len(group) == 1 else group for group in operands))
 
 
+def _native_ecr_declaration(source):
+    """Consume the ECR definition emitted by Qiskit QASM 2 and 3 exporters."""
+    pattern = rf'(?<=;)\s*gate\s+ecr\s+({_IDENTIFIER})\s*,\s*({_IDENTIFIER})\s*\{{([^{{}}]*)\}}'
+
+    def recognize(match):
+        control, target, body = match.groups()
+        expected = (rf'\s*s\s+{control}\s*;\s*sx\s+{target}\s*;'
+                    rf'\s*cx\s+{control}\s*,\s*{target}\s*;\s*x\s+{control}\s*;\s*')
+        if control == target or not re.fullmatch(expected, body):
+            raise ValueError('Custom ECR definition differs from the supported native gate')
+        return ' '
+
+    source, count = re.subn(pattern, recognize, source)
+    if count > 1:
+        raise ValueError('Duplicate ECR gate definition')
+    return source
+
+
 def parse_qasm(source, data_labels):
     """Read a straight-line subset of OpenQASM 2.0 and 3.0 without external includes."""
     if not isinstance(source, str) or len(source.encode()) > 100_000:
         raise ValueError('OpenQASM input must be text of at most 100,000 bytes')
     source = re.sub(r'/\*.*?\*/|//[^\n]*', ' ', source, flags=re.S).strip()
+    source = _native_ecr_declaration(source)
     if not source.endswith(';'):
         raise ValueError('OpenQASM statements require semicolons')
     header, *statements = [statement.strip() for statement in source[:-1].split(';')]

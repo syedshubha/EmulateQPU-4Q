@@ -189,8 +189,17 @@ def _cz(model, encoding, qubits, positions, topology, solver, *, duration, ampli
 
 
 def calibrate_gate(gate, qubits, *, template=None, refit=False, duration=None, amplitude=None, drive_line=None,
-                   flux_line=None, coupler=None, fit_duration=False):
+                   flux_line=None, coupler=None, fit_duration=False, lobe_ns=None, echo_ns=None, max_evaluations=None):
     """Return a bound one-gate library with a freshly propagated full dressed process."""
+    if gate == 'ecr':
+        from .ecr import calibrate_ecr, ecr_template
+        if any(value is not None for value in (duration, amplitude, drive_line, flux_line, coupler)) or fit_duration:
+            raise ValueError('ECR calibration uses lobe_ns and echo_ns on its fixed-frequency pair')
+        options = {k: v for k, v in (('lobe_ns', lobe_ns), ('echo_ns', echo_ns),
+                                     ('max_evaluations', max_evaluations)) if v is not None}
+        return calibrate_ecr(ecr_template() if template is None else template, qubits, **options)
+    if any(value is not None for value in (lobe_ns, echo_ns, max_evaluations)):
+        raise ValueError('Echo, lobe and ECR fitting options require an ECR gate')
     request = validate_request(gate_demo_request() if template is None else template)
     if request['engine'] != 'chain':
         raise ValueError('Gate calibration requires a chain experiment template')

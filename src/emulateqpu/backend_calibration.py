@@ -44,6 +44,49 @@ def _qubit_properties(snapshot, index):
     return parsed
 
 
+def _ecr_properties(snapshot, mapping):
+    """Read reported gate properties only for mapped, directed ECR edges."""
+    labels = {index: label for label, index in mapping.items()}
+    edges = {}
+    gates = snapshot.get('gates', [])
+    # Compact qubit snapshots may store gate data separately.
+    if not isinstance(gates, list):
+        return []
+    for gate in gates:
+        if not isinstance(gate, dict) or gate.get('gate') != 'ecr':
+            continue
+        operands = gate.get('qubits')
+        if not isinstance(operands, list) or len(operands) != 2 or any(type(q) is not int for q in operands):
+            raise ValueError('Expected two physical qubit indices for an ECR gate')
+        if any(q not in labels for q in operands):
+            continue
+        edge = tuple(operands)
+        if edge in edges or operands[0] == operands[1]:
+            raise ValueError('Duplicate or invalid directed ECR gate in backend snapshot')
+        row = {'qubits': [labels[q] for q in operands], 'physical_qubits': list(operands)}
+        edges[edge] = row
+        scales = {'s': 1e9, 'ms': 1e6, 'us': 1e3, 'ns': 1.}
+        parameters = gate.get('parameters', [])
+        if not isinstance(parameters, list) or any(not isinstance(param, dict) for param in parameters):
+            raise ValueError('Expected a list of named ECR gate properties')
+        for param in parameters:
+            name = param.get('name')
+            if name not in ('gate_length', 'gate_error'):
+                continue
+            key = 'duration_ns' if name == 'gate_length' else 'reported_gate_error'
+            unit = param.get('unit', '')
+            if not isinstance(unit, str) or key in row:
+                raise ValueError('Invalid unit or duplicate ECR gate property')
+            unit = unit.replace('µ', 'u').replace('μ', 'u')
+            if name == 'gate_length' and unit in scales:
+                row[key] = _real(_real(param.get('value'), 'ECR gate length', 0.) * scales[unit], key, 0.)
+            elif name == 'gate_error' and not unit:
+                row[key] = _real(param.get('value'), 'ECR gate error', 0., 1.)
+            else:
+                raise ValueError(f'Unexpected {name} unit on directed ECR gate')
+    return [edges[key] for key in sorted(edges)]
+
+
 def _fit_retained_frequencies(request, targets):
     from ._engine.model import build_model
     from ._resources import WallTimeLimitError
@@ -134,7 +177,8 @@ def import_backend_calibration(template, snapshot, mapping):
         'last_update': snapshot.get('last_update_date', snapshot.get('properties_last_update')),
         'mapping': dict(mapping), 'measured': measured,
     }
-    request['backend_calibration'] = metadata
+    ecr_gates = _ecr_properties(snapshot, mapping)
+    request['backend_calibration'] = {**metadata, 'ecr_gates': ecr_gates} if ecr_gates else metadata
     if targets:
         cell['provenance']['backend_calibration'] = metadata
     if bath.get('modes') or bath.get('flux_noise_Phi0_sqrt_ns'):

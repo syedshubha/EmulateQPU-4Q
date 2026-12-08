@@ -13,7 +13,7 @@ from ._engine.model import _real, digest
 from ._engine.program import MAX_PROGRAM_OPERATIONS, measurement_interval_ns
 
 GATE_LIBRARY_SCHEMA = 'emulateqpu.gate-library.v1'
-PRIMITIVES = {'x': 1, 'sx': 1, 'cz': 2, 'rz': 1}
+PRIMITIVES = {'x': 1, 'sx': 1, 'cz': 2, 'ecr': 2, 'rz': 1}
 
 
 def demo_calibrations(*, low_zz_cz=False, excitation_cap=None):
@@ -30,7 +30,14 @@ def demo_calibrations(*, low_zz_cz=False, excitation_cap=None):
 
 
 def calibrated_pulse_digest(row):
-    return digest({'schedule': row['schedule'], 'output_phases_rad': row['output_phases_rad']})
+    payload = {'schedule': row['schedule'], 'output_phases_rad': row['output_phases_rad']}
+    if row.get('gate') == 'ecr':
+        payload.update(gate='ecr', qubits=row['qubits'])
+    return digest(payload)
+
+
+def _gate_key(gate, indices):
+    return gate, tuple(sorted(indices) if gate == 'cz' else indices)
 
 
 def gate_target(labels, gate, qubits, angle=None):
@@ -39,6 +46,18 @@ def gate_target(labels, gate, qubits, angle=None):
     q = qubits[0]
     if gate == 'cz':
         return np.diag((-1.) ** (bits[:, q] * bits[:, qubits[1]])).astype(complex)
+    if gate == 'ecr':
+        # The control is the first operand. In control-first tensor order
+        # ECR = (X ⊗ I − Y ⊗ X)/sqrt(2), with the spectator bits unchanged.
+        target = qubits[1]
+        positions = {state: i for i, state in enumerate(labels)}
+        U = np.zeros((len(labels), len(labels)), complex)
+        for column, state in enumerate(labels):
+            control_flip = state[:q] + str(1-bits[column, q]) + state[q+1:]
+            both = control_flip[:target] + str(1-bits[column, target]) + control_flip[target+1:]
+            U[positions[control_flip], column] = 1.
+            U[positions[both], column] = 1j*(2*bits[column, q]-1)
+        return U/math.sqrt(2)
     if gate == 'rz':
         return np.diag(np.exp(1j * float(angle) * (bits[:, q] - .5)))
     theta = {'sx': math.pi / 2, 'x': math.pi}[gate]
@@ -68,13 +87,13 @@ def _calibrations(template, library):
         raise ValueError('Gate library requires calibrated gate entries')
     entries = {}
     for row in rows:
-        if not isinstance(row, dict) or row.get('gate') not in ('x', 'sx', 'cz'):
-            raise ValueError('Gate library entries must use x, sx, or cz')
+        if not isinstance(row, dict) or row.get('gate') not in ('x', 'sx', 'cz', 'ecr'):
+            raise ValueError('Gate library entries must use x, sx, cz or ecr')
         gate, qubits = row['gate'], row.get('qubits')
         if (not isinstance(qubits, list) or len(qubits) != PRIMITIVES[gate]
                 or any(q not in labels for q in qubits) or len(set(qubits)) != len(qubits)):
             raise ValueError('Gate library entry has invalid qubits')
-        key = (gate, tuple(sorted(labels.index(q) for q in qubits)))
+        key = _gate_key(gate, (labels.index(q) for q in qubits))
         if key in entries:
             raise ValueError('Duplicate gate calibration: ' + str(key))
         phases = row.get('output_phases_rad')
@@ -82,6 +101,15 @@ def _calibrations(template, library):
             raise ValueError('Calibrated gates require one output phase per data mode')
         if not isinstance(row.get('schedule'), dict) or not isinstance(row.get('metrics'), dict):
             raise ValueError('Calibrated gates require a schedule and achieved metrics')
+        if gate == 'ecr':
+            schedule = row['schedule']
+            if (schedule.get('flux') or 'flux_line_state' in schedule
+                    or not isinstance(schedule.get('drives'), list) or not schedule['drives']):
+                raise ValueError('An ECR calibration requires a microwave pulse schedule')
+            for drive in schedule['drives']:
+                if (not isinstance(drive, dict) or ('mode' in drive and drive['mode'] not in qubits)
+                        or drive.get('phase_reference', drive.get('mode')) not in qubits):
+                    raise ValueError('ECR controls and phase references must belong to its two operands')
         if row.get('pulse_sha256') != calibrated_pulse_digest(row):
             raise ValueError('Gate calibration waveform or output frame changed: ' + gate)
         entries[key] = (row, np.array([_real(p, 'gate output phase') for p in phases]))
@@ -125,7 +153,8 @@ def gate_program_context(template):
             if k in ('readout_memory', 'flux_line_state', 'feedback_latency_ns')}
 
 
-def compile_gates(template, library, instructions, *, initial_bits=None, default_measurement_basis='dressed_computational'):
+def compile_gates(template, library, instructions, *, initial_bits=None, default_measurement_basis='dressed_computational',
+                  tenant_qubits=None):
     """Compile named gate instructions to a standard chain program and unitary target.
 
     Calibrations contain laboratory-time-zero schedules and their measured output
@@ -187,6 +216,8 @@ def compile_gates(template, library, instructions, *, initial_bits=None, default
         qubits = row.get('qubits', [])
         if not isinstance(qubits, list) or any(q not in labels for q in qubits) or len(set(qubits)) != len(qubits):
             raise ValueError('Instruction requires distinct data labels: ' + gate)
+        if tenant_qubits is not None and any(q not in tenant_qubits for q in qubits):
+            raise ValueError('Instruction accesses a qubit outside its tenant')
         if gate not in ('measure', 'barrier'):
             emit_measurement()
         if gate == 'barrier':
@@ -218,20 +249,33 @@ def compile_gates(template, library, instructions, *, initial_bits=None, default
         if gate not in LOGICAL_ARITY or len(qubits) != LOGICAL_ARITY[gate]:
             raise ValueError('Unsupported logical gate or arity: ' + gate)
         angle = _real(row.get('angle_rad'), 'rotation angle') if gate in ('rz', 'rx', 'ry') else None
-        for primitive in _decompose(gate, qubits, angle):
+        primitives = _decompose(gate, qubits, angle)
+        if gate == 'cx':
+            indices = tuple(labels.index(q) for q in qubits)
+            if _gate_key('cz', indices) not in entries and _gate_key('ecr', indices) in entries:
+                # CX = X_control ECR (S†_control ⊗ SX†_target), up to a global phase.
+                primitives = (_decompose('sdg', qubits[:1]) + _decompose('sxdg', qubits[1:])
+                              + _decompose('ecr', qubits) + _decompose('x', qubits[:1]))
+        for primitive in primitives:
             name = primitive['gate']
             indices = tuple(labels.index(q) for q in primitive['qubits'])
             U = gate_target(computational, name, indices, primitive.get('angle_rad')) @ U
             if name == 'rz':
                 frame[indices[0]] -= primitive['angle_rad']
                 continue
-            key = (name, tuple(sorted(indices)))
+            key = _gate_key(name, indices)
             if key not in entries:
                 raise ValueError('No calibration for ' + name + ' ' + ', '.join(primitive['qubits']))
             calibration, phases = entries[key]
             schedule = deepcopy(calibration['schedule'])
             for drive in schedule.get('drives', []):
                 mode = drive.get('mode')
+                if name == 'ecr' and tenant_qubits is not None and 'line' in drive:
+                    # The extracted terminal inventory uses drive_<data label> for a dedicated XY port.
+                    terminals = request['device']['cell'].get('provenance', {}).get('terminal_to_charge', {})
+                    if (not isinstance(terminals, dict) or drive['line'] not in terminals
+                            or drive['line'] not in {f'drive_{q}' for q in primitive['qubits']}):
+                        raise ValueError('A tenant ECR line must be a bound XY terminal of one of its operands')
                 reference_mode = drive.get('phase_reference', mode)
                 if reference_mode in labels:
                     reference = frame[labels.index(reference_mode)]

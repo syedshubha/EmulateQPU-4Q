@@ -129,16 +129,16 @@ def validate_schedule_v2(model, schedule):
         physical = 'line' in d
         target, amplitude = ('line', 'amplitude_uV') if physical else ('mode', 'amplitude_GHz')
         keys = {target, amplitude, 'start_ns', 'duration_ns', 'frequency_GHz', 'phase_rad', 'envelope'} | extra
-        if physical: keys.add('phase_reference')
+        keys.add('phase_reference')
         if set(d)-keys: raise ValueError('Unknown microwave fields: '+str(sorted(set(d)-keys)))
         if physical:
             lines = model.cell.get('drive_lines', {})
             if d['line'] not in lines: raise ValueError('Drive needs a bound physical voltage line')
-            reference = d.get('phase_reference')
-            if reference is not None and (reference not in labels or labels.index(reference) not in model.data_modes):
-                raise ValueError('Drive phase reference must name a data mode')
         elif d.get('mode') not in labels:
             raise ValueError('Drive mode must be a mode label')
+        reference = d.get('phase_reference')
+        if reference is not None and (reference not in labels or labels.index(reference) not in model.data_modes):
+            raise ValueError('Drive phase reference must name a data mode')
         d['start_ns'] = _real(d.get('start_ns', 0.), 'drive start', earliest, T)
         d['duration_ns'] = _real(d.get('duration_ns', T-d['start_ns']), 'drive duration', .01, 20000.)
         if not windowed and d['start_ns']+d['duration_ns'] > T+1e-9: raise ValueError('Microwave exceeds schedule')

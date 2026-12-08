@@ -80,6 +80,10 @@ qubit–qubit coupling. The bundled library also supplies X and SX pulses and ca
 compile a supported OpenQASM or IQM circuit into a pulse experiment.
 [Gate calibrations and input formats](docs/GATES.md)
 
+For a fixed-frequency pair, `emulateqpu gates demo --gate ecr --output ecr.json`
+compiles a calibrated microwave echo for all four dressed inputs.
+[ECR pulse model and replay](docs/ECR.md)
+
 ## Verification and limits
 
 | Check | Evidence |

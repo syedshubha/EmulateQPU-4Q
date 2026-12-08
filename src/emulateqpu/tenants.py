@@ -119,13 +119,8 @@ def compile_tenants(template, library, tenants, *, initial_bits=None):
         if set(spec)-{'qubits', 'instructions', 'reference_states'} or not isinstance(spec.get('instructions'), list):
             raise ValueError('Each tenant declares qubits and a gate instruction list')
         validate_references(spec)
-        for instruction in spec['instructions']:
-            if not isinstance(instruction, dict) or not isinstance(instruction.get('qubits', []), list):
-                raise ValueError('Invalid tenant instruction')
-            if any(owners.get(q) != name for q in instruction.get('qubits', [])):
-                raise ValueError('Instruction accesses a qubit outside its tenant')
         circuit = compile_gates(template, library, spec['instructions'], initial_bits=initial_bits,
-                                default_measurement_basis='local_levels')
+                                default_measurement_basis='local_levels', tenant_qubits=spec['qubits'])
         clock = 0.
         register = registers[name] = {'qubits': list(spec['qubits']), 'keys': []}
         if 'reference_states' in spec:
